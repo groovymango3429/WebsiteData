@@ -1,7 +1,13 @@
-name = "yaga-circuits"
+name = "websitedata"
 main = "src/worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
+# Preserve dashboard-managed non-secret Access bindings when deploying.
+keep_vars = true
+routes = [
+  { pattern = "yagacircuits.com", custom_domain = true },
+  { pattern = "www.yagacircuits.com", custom_domain = true }
+]
 
 [assets]
 directory = "./public"
@@ -9,8 +15,7 @@ binding = "ASSETS"
 not_found_handling = "404-page"
 run_worker_first = ["/api/*", "/admin", "/admin/*"]
 
-#Create yaga-circuits-db, then add its real identifier here. A placeholder
-#database_id prevents the initial Worker deployment from succeeding.
+# Existing production database; preserve this binding when deploying.
 [[d1_databases]]
 binding = "DB"
 database_name = "yaga-circuits-db"

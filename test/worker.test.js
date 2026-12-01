@@ -74,7 +74,7 @@ test("the public catalog falls back to products.json until D1 is bound", async (
 test("checkout validates cart shape before opening a Stripe session", async () => {
   const env = {
     DB: { prepare: () => ({ bind: () => ({ first: async () => ({ value_json: "true" }) }) }) },
-    STRIPE_SECRET_KEY: "sk_test_placeholder"
+    STRIPE_SECRET_KEY: "sk_test_placeholder", STRIPE_WEBHOOK_SECRET: "whsec_placeholder"
   };
   const response = await worker.fetch(request("/api/checkout", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ items: [] })

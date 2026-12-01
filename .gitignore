@@ -7,3 +7,5 @@ node_modules/
 dist/
 coverage/
 *.local.sql
+wrangler.sandbox.toml
+.tmp-dry-run/

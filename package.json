@@ -10,6 +10,12 @@
     "stripe": "^18.2.1"
   },
   "devDependencies": {
+    "jsdom": "^31.0.1",
     "wrangler": "^4.20.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "^8.23.1"
+    }
   }
 }
