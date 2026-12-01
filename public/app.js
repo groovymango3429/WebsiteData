@@ -47,7 +47,13 @@ const money = (price, currency = "USD") => new Intl.NumberFormat("en-US", {
 }).format(price);
 
 const route = () => {
-  const parts = decodeURIComponent(location.hash.replace(/^#\/?/, "")).split("/");
+  let path;
+  try {
+    path = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
+  } catch {
+    path = "";
+  }
+  const parts = path.split("/");
   return { page: parts[0] || "home", id: parts[1] || "" };
 };
 
@@ -167,12 +173,31 @@ const pages = {
   terms: () => contentPage("Terms of<br><em>service.</em>", "LEGAL INFORMATION", `<div class="policy-warning"><strong>Placeholder — legal review required before publication.</strong> This page is not legal advice.</div><p>Last updated: [insert date]</p><h2>Using this website</h2><p>Set out the terms that apply to website visitors, including acceptable use, intellectual property, and any limits on product information.</p><h2>Products and orders</h2><p>Explain how product descriptions, availability, pricing, order acceptance, cancellations, and external payment processing work. Do not treat an order as accepted until your actual order flow supports that statement.</p><h2>Warranty and liability</h2><p>Insert accurate warranty, consumer rights, and limitation terms reviewed for the jurisdictions where you operate. Nothing here should limit rights that cannot legally be excluded.</p><h2>Contact</h2><p>For questions, contact <a href="mailto:hello@yagacircuits.com">hello@yagacircuits.com</a>. Have a qualified legal professional review and complete this page before publication.</p>`)
 };
 
+const pageViews = new Map([
+  ["home", homePage],
+  ["shop", shopPage],
+  ["product", () => productPage(route().id)],
+  ["cart", cartPage],
+  ...Object.entries(pages)
+]);
+
+const pageTitles = new Map([
+  ["home", "Thoughtfully engineered electronics"],
+  ["shop", "Shop"],
+  ["about", "About"],
+  ["contact", "Contact"],
+  ["shipping", "Shipping & Returns"],
+  ["privacy", "Privacy Policy"],
+  ["terms", "Terms of Service"],
+  ["cart", "Your Cart"]
+]);
+
 const render = () => {
   if (!app || !products.length) return;
   const { page, id } = route();
-  const views = { home: homePage, shop: shopPage, product: () => productPage(id), cart: cartPage, ...pages };
-  app.innerHTML = (views[page] || homePage)();
-  document.title = `${({ home: "Thoughtfully engineered electronics", shop: "Shop", about: "About", contact: "Contact", shipping: "Shipping & Returns", privacy: "Privacy Policy", terms: "Terms of Service", cart: "Your Cart", product: products.find((item) => item.id === id)?.name || "Product" })[page] || "Thoughtfully engineered electronics"} — Yaga Circuits`;
+  const product = page === "product" ? products.find((item) => item.id === id) : null;
+  app.innerHTML = (pageViews.get(page) || homePage)();
+  document.title = `${pageTitles.get(page) || (page === "product" ? product?.name || "Product" : pageTitles.get("home"))} — Yaga Circuits`;
   updateCartCount();
   bindPageControls();
   document.querySelector("#primary-nav")?.classList.remove("nav-open");
