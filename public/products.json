@@ -6,6 +6,7 @@
     "sku": "YC-YP01-R10",
     "hardwareRevision": "1.0",
     "category": "Wireless Electronics",
+    "price": "$65.00",
     "shortDescription": "A compact wireless electronic device designed for programmable haptic feedback, embedded systems development, and custom electronic applications.",
     "fullDescription": "The Yaga Pulse is a compact electronic device developed by Yaga Circuits that combines wireless communication, programmable control, and vibration feedback in an integrated hardware assembly.\n\nDesigned for electronic prototyping and custom wireless notification applications, the Pulse provides a configurable platform for hardware and software integration.\n\nTechnical assistance and product setup support are available through the official Yaga Circuits Discord server.",
     "images": [
@@ -14,7 +15,7 @@
         "alt": "Illustrative placeholder image of a compact Yaga Circuits electronic assembly"
       }
     ],
-    "availability": "5",
+    "availability": "5 left in stock",
     "whatsIncluded": "Circuit, button, coin vibrator",
     "whatsNotIncluded": "Desktop, Hdmi-Splitter, Hdmi Capture Card, Monitor, Laptop, USB-C cord",
     "capabilities": [
