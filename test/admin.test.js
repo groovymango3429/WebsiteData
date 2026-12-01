@@ -13,6 +13,8 @@ test("generated administrator browser script parses", () => {
 function database() {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(new URL("../migrations/0001_store.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0002_notifications.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0003_notification_retry_clock.sql", import.meta.url), "utf8"));
   const prepare = sql => {
     let args = [];
     return { bind(...values) { args = values; return this; },
@@ -42,12 +44,16 @@ test("protected product editing updates storefront and preserves omitted images"
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({ keys: [jwk] });
   const call = (path, method = "GET", body) => worker.fetch(new Request(`https://yagacircuits.com${path}`, { method,
-    headers: { "cf-access-jwt-assertion": token, origin: "https://yagacircuits.com", "content-type": "application/json" },
+    headers: { "cf-access-jwt-assertion": token, origin: "https://yagacircuits.com", "content-type": "application/json", "x-confirm-order": "yes" },
     ...(body ? { body: JSON.stringify(body) } : {}) }), env);
   try {
     const product = { id: "pulse", name: "Pulse", price_cents: 6500, currency: null, hardware_revision: "2.0", published: true, on_hand_quantity: 3,
       images: [{ src: "https://example.com/image.png", alt: "Pulse" }], compatibility: ["A"], whatsIncluded: ["Cable"] };
     assert.equal((await call("/api/admin/products", "POST", product)).status, 201);
+    assert.equal((await call("/api/admin/settings", "PUT", { discordInvitation: "https://discord.gg/example" })).status, 200);
+    const publicSettings = await (await worker.fetch(new Request("https://yagacircuits.com/api/public-settings"), env)).json();
+    assert.deepEqual(publicSettings, { supportUrl: "https://discord.gg/example" });
+    assert.equal((await call("/api/admin/settings", "PUT", { discordInvitation: "https://attacker.example/" })).status, 400);
     assert.equal((await call("/api/admin/products/pulse", "PUT", { id: "pulse", name: "Pulse updated", price_cents: 7000,
       published: true, compatibility: ["B"], whatsIncluded: ["Adapter"] })).status, 200);
     const catalog = await (await worker.fetch(new Request("https://yagacircuits.com/api/products"), env)).json();
@@ -71,14 +77,30 @@ test("protected product editing updates storefront and preserves omitted images"
     assert.equal((await call("/api/admin/products/missing", "PUT", { name: "Missing", price_cents: 1 })).status, 404);
     assert.equal((await call("/api/admin/inventory/pulse", "POST", { quantity: -1, reason: "Correction" })).status, 200);
     assert.equal(store.db.prepare("SELECT on_hand_quantity FROM inventory WHERE product_id='pulse'").get().on_hand_quantity, 2);
-    store.db.exec("INSERT INTO orders(id,order_number,idempotency_key,payment_status,subtotal_cents,total_cents) VALUES('paid-order','YC-PAID','paid-order-key','paid',7000,7599)");
+    store.db.exec("UPDATE store_settings SET value_json='true' WHERE key='customerEmailsEnabled'; INSERT INTO orders(id,order_number,idempotency_key,payment_status,subtotal_cents,total_cents,customer_email) VALUES('paid-order','YC-PAID','paid-order-key','paid',7000,7599,'buyer@example.com')");
+    const resend = type => worker.fetch(new Request("https://yagacircuits.com/api/admin/orders/paid-order/notifications", { method: "POST",
+      headers: { "cf-access-jwt-assertion": token, origin: "https://yagacircuits.com", "content-type": "application/json", "x-confirm-notification": "yes" },
+      body: JSON.stringify({ type }) }), env);
+    assert.equal((await resend("shipped")).status, 409);
+    assert.equal((await call("/api/admin/orders/paid-order", "PATCH", { fulfillment_status: "shipped" })).status, 400);
     assert.equal((await call("/api/admin/orders/paid-order", "PATCH", { fulfillment_status: "shipped", shipping_carrier: "USPS", tracking_number: "TRACK123" })).status, 200);
+    const resendResult = await resend("shipped");
+    assert.equal(resendResult.status, 200);
+    assert.equal((await resendResult.json()).delivered, false);
+    assert.equal((await call("/api/admin/orders/paid-order", "PATCH", { fulfillment_status: "processing" })).status, 409);
     const shipped = store.db.prepare("SELECT fulfillment_status,shipping_carrier,tracking_number FROM orders WHERE id='paid-order'").get();
     assert.deepEqual({ ...shipped }, { fulfillment_status: "shipped", shipping_carrier: "USPS", tracking_number: "TRACK123" });
+    assert.equal((await call("/api/admin/orders/paid-order", "PATCH", { fulfillment_status: "shipped", shipping_carrier: "USPS", tracking_number: "TRACK123" })).status, 200);
+    assert.equal(store.db.prepare("SELECT count(*) AS n FROM notification_outbox WHERE order_id='paid-order' AND notification_type='shipped' AND idempotency_key LIKE 'order:%'").get().n, 1);
+    assert.equal((await call("/api/admin/orders/paid-order", "PATCH", { fulfillment_status: "shipped", shipping_carrier: "USPS", tracking_number: "TRACK456" })).status, 200);
+    assert.equal(store.db.prepare("SELECT count(*) AS n FROM notification_outbox WHERE order_id='paid-order' AND notification_type='tracking_update'").get().n, 1);
     assert.equal((await call("/api/admin/overview?from=2026-01-01&to=2026-12-31")).status, 200);
     store.db.exec(`UPDATE inventory SET reserved_quantity=1 WHERE product_id='pulse';
       INSERT INTO orders(id,order_number,idempotency_key,subtotal_cents,total_cents) VALUES('orphan','YC-ORPHAN','orphan-key',7000,7599);
       INSERT INTO inventory_reservations(id,order_id,product_id,quantity,expires_at) VALUES('hold','orphan','pulse',1,'2020-01-01');`);
+    assert.equal((await call("/api/admin/orders/orphan/notes", "PUT", { notes: "Awaiting reconciliation" })).status, 200);
+    assert.equal(store.db.prepare("SELECT internal_notes FROM orders WHERE id='orphan'").get().internal_notes, "Awaiting reconciliation");
+    assert.equal((await call("/api/admin/orders/missing/notes", "PUT", { notes: "No order" })).status, 404);
     assert.equal((await call("/api/admin/inventory/pulse", "POST", { quantity: -2, reason: "Would consume reserved stock" })).status, 409);
     assert.equal(store.db.prepare("SELECT on_hand_quantity FROM inventory WHERE product_id='pulse'").get().on_hand_quantity, 2);
     const crossOrigin = await worker.fetch(new Request("https://yagacircuits.com/api/admin/inventory/pulse", { method: "POST",
@@ -93,6 +115,14 @@ test("protected product editing updates storefront and preserves omitted images"
     const held = (await (await call("/api/admin/reservations")).json()).reservations;
     assert.equal(held[0].order_number, "YC-ORPHAN");
     assert.equal(held[0].has_session, 0);
+    const filtered = await (await call("/api/admin/orders?payment=paid&fulfillment=shipped&q=PAID&limit=1")).json();
+    assert.equal(filtered.orders.length, 1);
+    assert.equal(filtered.orders[0].order_number, "YC-PAID");
+    const firstPage = await (await call("/api/admin/orders?limit=1")).json();
+    assert.equal(firstPage.orders.length, 1);
+    assert.equal(firstPage.hasMore, true);
+    const nextPage = await (await call("/api/admin/orders?limit=1&offset=1")).json();
+    assert.notEqual(firstPage.orders[0].id, nextPage.orders[0].id);
     assert.ok((await (await call("/api/admin/audit")).json()).logs.length >= 3);
     const objects = new Map();
     env.PRODUCT_IMAGES = {

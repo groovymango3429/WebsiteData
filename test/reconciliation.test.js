@@ -8,6 +8,8 @@ import worker from "../src/worker.js";
 function database() {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(new URL("../migrations/0001_store.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0002_notifications.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0003_notification_retry_clock.sql", import.meta.url), "utf8"));
   db.exec(`INSERT INTO products(id,name,price_cents) VALUES('p','Pulse',6500);
     INSERT INTO inventory(product_id,on_hand_quantity,reserved_quantity) VALUES('p',2,1);
     INSERT INTO orders(id,order_number,idempotency_key,stripe_session_id,subtotal_cents,shipping_cents,total_cents)
@@ -43,10 +45,10 @@ function webhook(eventId, type) {
 const session = overrides => ({ id: "cs_test_123", object: "checkout.session", metadata: { order_id: "o" },
   client_reference_id: "o", status: "expired", payment_status: "unpaid", ...overrides });
 
-async function runEvent(store, eventId, type, stripeResponse) {
+async function runEvent(store, eventId, type, stripeResponse, extra = {}) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => stripeResponse instanceof Error ? Promise.reject(stripeResponse) : Response.json(stripeResponse);
-  try { return await worker.fetch(webhook(eventId, type), { DB: store.api, STRIPE_SECRET_KEY: "sk_test_fake", STRIPE_WEBHOOK_SECRET: secret }); }
+  try { return await worker.fetch(webhook(eventId, type), { DB: store.api, STRIPE_SECRET_KEY: "sk_test_fake", STRIPE_WEBHOOK_SECRET: secret, ...extra }); }
   finally { globalThis.fetch = originalFetch; }
 }
 function state(store) {
@@ -57,6 +59,7 @@ function state(store) {
 
 test("delayed expiry event converts a currently paid session once", async () => {
   const store = database();
+  store.db.exec("UPDATE store_settings SET value_json='true' WHERE key='customerEmailsEnabled'");
   const paid = session({ status: "complete", payment_status: "paid", currency: "usd", amount_subtotal: 6500,
     amount_total: 7099, total_details: { amount_shipping: 599, amount_tax: 0 }, payment_intent: { id: "pi_123" },
     customer_details: { email: "buyer@example.com", name: "Billing name" },
@@ -68,6 +71,19 @@ test("delayed expiry event converts a currently paid session once", async () => 
   assert.equal(order.customer_name, "Recipient");
   assert.equal(order.customer_email, "buyer@example.com");
   assert.deepEqual(JSON.parse(order.shipping_address_json), { line1: "1 Test Street", country: "US" });
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM notification_outbox WHERE notification_type='order_confirmation'").get().n, 1);
+});
+
+test("paid orders enqueue administrator and low-stock alerts only once", async () => {
+  const store = database();
+  store.db.exec("UPDATE store_settings SET value_json='true' WHERE key='adminEmailsEnabled'; INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_cents,line_total_cents) VALUES('item','o','p','Pulse',1,6500,6500)");
+  const paid = session({ status: "complete", payment_status: "paid", currency: "usd", amount_subtotal: 6500,
+    amount_total: 7099, total_details: { amount_shipping: 599, amount_tax: 0 } });
+  const extra = { ADMIN_NOTIFICATION_EMAIL: "admin@example.com" };
+  assert.equal((await runEvent(store, "evt_admin_1", "checkout.session.completed", paid, extra)).status, 200);
+  assert.equal((await runEvent(store, "evt_admin_2", "checkout.session.completed", paid, extra)).status, 200);
+  const rows = store.db.prepare("SELECT notification_type FROM notification_outbox ORDER BY notification_type").all();
+  assert.deepEqual(rows.map(row => row.notification_type), ["admin_low_stock", "admin_new_order"]);
 });
 
 test("expired unpaid session releases once across duplicate events", async () => {
@@ -84,6 +100,15 @@ test("Stripe failures and nonterminal payment states retain the reservation", as
   assert.equal((await runEvent(store, "evt_2", "checkout.session.expired", session({ status: "open" }))).status, 503);
   assert.deepEqual(state(store), { on_hand_quantity: 2, reserved_quantity: 1, payment_status: "pending", status: "reserved" });
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM processed_stripe_events").get().n, 0);
+});
+
+test("verified failed webhook queues one administrator alert without changing stock", async () => {
+  const store = database();
+  store.db.exec("UPDATE store_settings SET value_json='true' WHERE key='adminEmailsEnabled'");
+  const extra = { ADMIN_NOTIFICATION_EMAIL: "admin@example.com" };
+  assert.equal((await runEvent(store, "evt_failure", "checkout.session.expired", new Error("unavailable"), extra)).status, 503);
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM notification_outbox WHERE notification_type='admin_webhook_failed'").get().n, 1);
+  assert.deepEqual(state(store), { on_hand_quantity: 2, reserved_quantity: 1, payment_status: "pending", status: "reserved" });
 });
 
 test("failed asynchronous payment is held if its intent can still be retried", async () => {
@@ -148,7 +173,7 @@ test("a session associated with a different order cannot release stock", async (
 
 test("refund events update payment status without restocking", async () => {
   const store = database();
-  store.db.exec("UPDATE orders SET payment_status='paid',stripe_payment_intent_id='pi_123' WHERE id='o'; UPDATE inventory SET on_hand_quantity=1,reserved_quantity=0 WHERE product_id='p'; UPDATE inventory_reservations SET status='converted' WHERE id='r'");
+  store.db.exec("UPDATE store_settings SET value_json='true' WHERE key='customerEmailsEnabled'; UPDATE orders SET payment_status='paid',stripe_payment_intent_id='pi_123',customer_email='test@example.com' WHERE id='o'; UPDATE inventory SET on_hand_quantity=1,reserved_quantity=0 WHERE product_id='p'; UPDATE inventory_reservations SET status='converted' WHERE id='r'");
   const body = JSON.stringify({ id: "evt_refund", type: "charge.refunded", data: { object: { payment_intent: "pi_123", amount_refunded: 7099 } } });
   const timestamp = Math.floor(Date.now() / 1000);
   const signature = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
@@ -157,6 +182,7 @@ test("refund events update payment status without restocking", async () => {
     { DB: store.api, STRIPE_SECRET_KEY: "sk_test_fake", STRIPE_WEBHOOK_SECRET: secret });
   assert.equal(response.status, 200);
   assert.deepEqual(state(store), { on_hand_quantity: 1, reserved_quantity: 0, payment_status: "refunded", status: "converted" });
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM notification_outbox WHERE notification_type='refund'").get().n, 1);
 });
 
 test("checkout uses the server price and reserves the last available unit", async () => {

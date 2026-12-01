@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import { adminCss, adminJs, adminPage } from "./admin.js";
+import { orderAccessToken, verifyOrderAccessToken, trackingUrl, deliverNotification } from "./notifications.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 const MAX_BODY_BYTES = 16_384;
@@ -36,6 +37,10 @@ const parseJson = (value, fallback = null) => {
 const bool = (value) => value === true || value === 1;
 const safeString = (value, max = 5000) => typeof value === "string" && value.length <= max ? value : null;
 const asList = (value) => Array.isArray(value) ? value : value == null ? [] : [value];
+const discordUrl = value => {
+  try { const url = new URL(value); return url.protocol === "https:" && ["discord.gg", "discord.com"].includes(url.hostname) && !url.username && !url.password ? url.href : null; }
+  catch { return null; }
+};
 const centsFromLegacy = (value) => {
   if (Number.isSafeInteger(value) && value >= 0) return value;
   if (typeof value !== "string") return null;
@@ -118,6 +123,41 @@ async function catalogFallback(env) {
   if (!response.ok) throw new Error("Catalog is unavailable");
   const data = await response.json();
   return Array.isArray(data) ? data : [];
+}
+
+async function publicOrder(order, env) {
+  const items = await env.DB.prepare("SELECT product_id,product_name,quantity,line_total_cents FROM order_items WHERE order_id=?").bind(order.id).all();
+  return { orderNumber: order.order_number, paymentStatus: order.payment_status, fulfillmentStatus: order.fulfillment_status,
+    subtotalCents: order.subtotal_cents, shippingCents: order.shipping_cents, taxCents: order.tax_cents, totalCents: order.total_cents,
+    carrier: order.shipping_carrier, trackingNumber: order.tracking_number,
+    trackingUrl: trackingUrl(order.shipping_carrier, order.tracking_number), items: items.results };
+}
+
+async function orderLookup(request, env, confirmation) {
+  if (!env.DB) return error("Order lookup is unavailable.", 503);
+  let body;
+  try { body = await requestJson(request); } catch { return error("Invalid order lookup.", 400); }
+  let order;
+  if (confirmation) {
+    if (typeof body?.sessionId !== "string" || !/^cs_(?:test|live)_[A-Za-z0-9]+$/.test(body.sessionId)) return error("Order not found.", 404);
+    if (!env.STRIPE_SECRET_KEY) return error("Order confirmation is unavailable.", 503);
+    const stripe = new Stripe(env.STRIPE_SECRET_KEY, { httpClient: Stripe.createFetchHttpClient() });
+    let session;
+    try { session = await stripe.checkout.sessions.retrieve(body.sessionId); } catch { return error("Order confirmation is temporarily unavailable.", 503); }
+    order = await env.DB.prepare("SELECT * FROM orders WHERE stripe_session_id=?").bind(body.sessionId).first();
+    if (!order) return error("Order confirmation is pending.", 404);
+    if (session.payment_status !== "paid" || !["paid", "partially_refunded", "refunded"].includes(order.payment_status)) return json({ confirmed: false }, 200, noCache);
+  } else {
+    if (!env.ORDER_LINK_SECRET) return error("Order lookup is unavailable.", 503);
+    let orderId;
+    try { orderId = await verifyOrderAccessToken(body?.token, env.ORDER_LINK_SECRET); } catch { return error("Order lookup is unavailable.", 503); }
+    if (!orderId) return error("Order not found.", 404);
+    order = await env.DB.prepare("SELECT * FROM orders WHERE id=?").bind(orderId).first();
+    if (!order || !["paid", "partially_refunded", "refunded"].includes(order.payment_status)) return error("Order not found.", 404);
+  }
+  const details = await publicOrder(order, env);
+  const token = confirmation && env.ORDER_LINK_SECRET ? await orderAccessToken(order.id, env.ORDER_LINK_SECRET) : undefined;
+  return json({ confirmed: true, order: details, ...(token ? { token } : {}) }, 200, { ...noCache, "referrer-policy": "no-referrer" });
 }
 
 async function createCheckout(request, env) {
@@ -224,8 +264,7 @@ async function createCheckout(request, env) {
         shipping_rate_data: {
           type: "fixed_amount",
           fixed_amount: { amount: shippingCents, currency: "usd" },
-          display_name: "Standard shipping",
-          delivery_estimate: { minimum: { unit: "business_day", value: 3 }, maximum: { unit: "business_day", value: 10 } }
+          display_name: "Standard shipping"
         }
       }],
       automatic_tax: { enabled: Boolean(await setting(env, "taxEnabled", false)) },
@@ -264,7 +303,26 @@ async function handleWebhook(request, env) {
   } catch {
     return error("Invalid webhook signature.", 400);
   }
-  return processStripeEvent(event, env, stripe);
+  let result;
+  try { result = await processStripeEvent(event, env, stripe); }
+  catch { result = error("Webhook processing failed; retry later.", 503); }
+  if (!result.ok) {
+    const target = event.data?.object?.metadata?.order_id || event.data?.object?.client_reference_id;
+    await queueAdminAlert(env, target || null, "admin_webhook_failed", `admin-webhook:${event.id}`);
+  }
+  return result;
+}
+
+async function queueAdminAlert(env, orderId, type, key) {
+  if (!env.ADMIN_NOTIFICATION_EMAIL) return;
+  try {
+    const noticeId = id();
+    await env.DB.prepare(`INSERT OR IGNORE INTO notification_outbox(id,order_id,notification_type,recipient,idempotency_key)
+      SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM orders WHERE id=?) THEN ? ELSE NULL END,?,?,?
+      WHERE (SELECT value_json FROM store_settings WHERE key='adminEmailsEnabled')='true'`)
+      .bind(noticeId, orderId, orderId, type, env.ADMIN_NOTIFICATION_EMAIL, key).run();
+    await deliverNotification(env, noticeId);
+  } catch { console.error("Administrative notification deferred"); }
 }
 
 async function processStripeEvent(event, env, stripe) {
@@ -283,6 +341,7 @@ async function processStripeEvent(event, env, stripe) {
     }
   }
   const orderId = object.metadata?.order_id || object.client_reference_id;
+  const notificationKeys = [];
   const statements = [env.DB.prepare("INSERT INTO processed_stripe_events(event_id,event_type) VALUES(?,?)").bind(event.id, event.type)];
   const releaseReservations = (targetOrderId, paymentStatus, sessionId) => [
     env.DB.prepare(`UPDATE inventory SET reserved_quantity=reserved_quantity-(
@@ -331,6 +390,23 @@ async function processStripeEvent(event, env, stripe) {
         typeof object.payment_intent === "string" ? object.payment_intent : object.payment_intent?.id || null,
         object.customer_details?.email || null, shippingDetails?.name || object.customer_details?.name || null,
         shippingDetails?.address ? JSON.stringify(shippingDetails.address) : null, orderId, object.id));
+      statements.push(env.DB.prepare(`INSERT OR IGNORE INTO notification_outbox(id,order_id,notification_type,recipient,idempotency_key)
+        SELECT ?,id,'order_confirmation',customer_email,? FROM orders
+        WHERE id=? AND stripe_session_id=? AND payment_status='paid' AND customer_email IS NOT NULL
+        AND (SELECT value_json FROM store_settings WHERE key='customerEmailsEnabled')='true'`)
+        .bind(id(), `order-confirmation:${orderId}`, orderId, object.id));
+      notificationKeys.push(`order-confirmation:${orderId}`);
+      if (env.ADMIN_NOTIFICATION_EMAIL) {
+        for (const [type, suffix, stockCondition] of [["admin_new_order", "new-order", ""],
+          ["admin_low_stock", "low-stock", "AND EXISTS (SELECT 1 FROM order_items oi JOIN inventory i ON i.product_id=oi.product_id WHERE oi.order_id=orders.id AND i.on_hand_quantity-i.reserved_quantity<=i.low_stock_threshold)"]]) {
+          const key = `admin-${suffix}:${orderId}`;
+          statements.push(env.DB.prepare(`INSERT OR IGNORE INTO notification_outbox(id,order_id,notification_type,recipient,idempotency_key)
+            SELECT ?,id,?,?,? FROM orders WHERE id=? AND stripe_session_id=? AND payment_status='paid' ${stockCondition}
+            AND (SELECT value_json FROM store_settings WHERE key='adminEmailsEnabled')='true'`)
+            .bind(id(), type, env.ADMIN_NOTIFICATION_EMAIL, key, orderId, object.id));
+          notificationKeys.push(key);
+        }
+      }
     } else if (object.payment_status === "unpaid" && (object.status === "expired"
       || (event.type === "checkout.session.async_payment_failed" && object.payment_intent?.status === "canceled"))) {
       statements.push(...releaseReservations(orderId, "failed", object.id));
@@ -351,12 +427,24 @@ async function processStripeEvent(event, env, stripe) {
         WHEN MAX(refunded_amount_cents,?) >= total_cents THEN 'refunded' ELSE 'partially_refunded' END,
         updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE stripe_payment_intent_id=?`)
         .bind(refunded, refunded, paymentIntent));
+      const notificationKey = `refund:${order.id}:${refunded}`;
+      statements.push(env.DB.prepare(`INSERT OR IGNORE INTO notification_outbox(id,order_id,notification_type,recipient,idempotency_key)
+        SELECT ?,id,'refund',customer_email,? FROM orders WHERE id=? AND refunded_amount_cents=? AND customer_email IS NOT NULL
+        AND (SELECT value_json FROM store_settings WHERE key='customerEmailsEnabled')='true'`)
+        .bind(id(), notificationKey, order.id, refunded));
+      notificationKeys.push(notificationKey);
     }
   }
   try { await env.DB.batch(statements); }
   catch (e) {
     if (String(e).includes("UNIQUE constraint failed: processed_stripe_events.event_id")) return json({ received: true, duplicate: true });
     throw e;
+  }
+  for (const notificationKey of notificationKeys) {
+    try {
+      const notice = await env.DB.prepare("SELECT id FROM notification_outbox WHERE idempotency_key=?").bind(notificationKey).first();
+      if (notice) await deliverNotification(env, notice.id);
+    } catch { console.error("Order notification deferred"); }
   }
   return json({ received: true });
 }
@@ -526,6 +614,9 @@ async function adminApi(request, env, path, identity) {
     return json({ checks: {
       database: true, assets: Boolean(env.ASSETS), imageStorage: Boolean(env.PRODUCT_IMAGES),
       stripeSecret: Boolean(env.STRIPE_SECRET_KEY), stripeWebhookSecret: Boolean(env.STRIPE_WEBHOOK_SECRET),
+      resendApiKey: Boolean(env.RESEND_API_KEY), orderLinkSecret: Boolean(env.ORDER_LINK_SECRET),
+      adminNotificationEmail: Boolean(env.ADMIN_NOTIFICATION_EMAIL),
+      sandboxTestRecipient: env.DEPLOYMENT_ENV !== "sandbox" || Boolean(await setting(env, "sandboxTestRecipient", "")),
       accessTeamDomain: Boolean(env.ACCESS_TEAM_DOMAIN), accessAudience: Boolean(env.ACCESS_AUD),
       publicHostname: Boolean(env.PUBLIC_HOSTNAME), adminEmails: Boolean(env.ADMIN_EMAILS),
       publishedProductsHavePriceIds: missingPrices.count === 0,
@@ -535,6 +626,10 @@ async function adminApi(request, env, path, identity) {
   if (path === "/audit" && method === "GET") {
     const rows = await env.DB.prepare("SELECT admin_email,action,entity_type,entity_id,created_at FROM admin_audit_logs ORDER BY created_at DESC LIMIT 200").all();
     return json({ logs: rows.results }, 200, noCache);
+  }
+  if (path === "/notifications" && method === "GET") {
+    const rows = await env.DB.prepare("SELECT id,order_id,notification_type,status,attempts,created_at,last_attempt_at,error_code FROM notification_outbox ORDER BY created_at DESC LIMIT 200").all();
+    return json({ notifications: rows.results }, 200, noCache);
   }
   if (path === "/overview" && method === "GET") {
     const from = new URL(request.url).searchParams.get("from");
@@ -621,6 +716,14 @@ async function adminApi(request, env, path, identity) {
     try { result = await env.DB.batch(statements); }
     catch (e) { if (String(e).includes("CHECK constraint failed")) return error("Adjustment would reduce stock below reserved inventory.", 409, noCache); throw e; }
     if (!result[0].meta.changes) return error("Product not found.", 404, noCache);
+    if (body.quantity < 0 && env.ADMIN_NOTIFICATION_EMAIL) {
+      try {
+        const inventory = await env.DB.prepare("SELECT on_hand_quantity,reserved_quantity,low_stock_threshold FROM inventory WHERE product_id=?").bind(productId).first();
+        if (inventory && inventory.on_hand_quantity - inventory.reserved_quantity <= inventory.low_stock_threshold) {
+          await queueAdminAlert(env, null, "admin_low_stock", `admin-stock-adjustment:${id()}`);
+        }
+      } catch { console.error("Low-stock notification deferred"); }
+    }
     return json({ adjusted: true }, 200, noCache);
   }
   if (inventoryMatch && method === "PUT") {
@@ -656,13 +759,17 @@ async function adminApi(request, env, path, identity) {
     let body;
     try { body = await requestJson(request); } catch (e) { return error(e.message, 400, noCache); }
     const allowed = new Set(["storeName","discordInvitation","shippingRateCents","shippingCountries","estimatedDelivery",
-      "lowStockThreshold","maintenanceMode","checkoutEnabled","shippingReturnsInformation","warrantyInformation","taxEnabled"]);
+      "lowStockThreshold","maintenanceMode","checkoutEnabled","shippingReturnsInformation","warrantyInformation","taxEnabled",
+      "emailSenderName","emailSenderAddress","emailReplyTo","customerEmailsEnabled","adminEmailsEnabled","sandboxTestRecipient"]);
     const statements = [];
     for (const [key, value] of Object.entries(body || {})) {
       if (!allowed.has(key)) return error("Unsupported store setting.", 400, noCache);
       if (key === "shippingRateCents" && (!Number.isSafeInteger(value) || value < 0 || value > 100_000)
         || key === "lowStockThreshold" && (!Number.isSafeInteger(value) || value < 0 || value > 100_000)
-        || ["maintenanceMode","checkoutEnabled","taxEnabled"].includes(key) && typeof value !== "boolean"
+        || ["maintenanceMode","checkoutEnabled","taxEnabled","customerEmailsEnabled","adminEmailsEnabled"].includes(key) && typeof value !== "boolean"
+        || ["emailSenderAddress","emailReplyTo","sandboxTestRecipient"].includes(key) && (typeof value !== "string" || value.length > 254 || (value !== "" && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value)))
+        || key === "emailSenderName" && (typeof value !== "string" || !value.trim() || value.length > 100 || /[\r\n<>]/.test(value))
+        || key === "discordInvitation" && (typeof value !== "string" || value.length > 2048 || !discordUrl(value))
         || key === "shippingCountries" && (!Array.isArray(value) || value.some(x => !/^[A-Z]{2}$/.test(x)))) {
         return error(`Invalid value for ${key}.`, 400, noCache);
       }
@@ -674,17 +781,36 @@ async function adminApi(request, env, path, identity) {
     return json({ updated: true }, 200, noCache);
   }
   if (path === "/orders" && method === "GET") {
-    const rows = await env.DB.prepare("SELECT id,order_number,created_at,payment_status,fulfillment_status,total_cents,customer_name,customer_email,refunded_amount_cents FROM orders ORDER BY created_at DESC LIMIT 500").all();
-    return json({ orders: rows.results }, 200, noCache);
+    const params = new URL(request.url).searchParams;
+    const offset = Number(params.get("offset") || 0), limit = Number(params.get("limit") || 100);
+    const query = (params.get("q") || "").trim(), payment = params.get("payment") || "", fulfillment = params.get("fulfillment") || "";
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || query.length > 100
+      || (payment && !["pending","paid","failed","refunded","partially_refunded"].includes(payment))
+      || (fulfillment && !["awaiting_fulfillment","processing","shipped","delivered","cancelled"].includes(fulfillment))) return error("Invalid order filter.", 400, noCache);
+    const conditions = [], bindings = [];
+    if (query) { conditions.push("instr(lower(order_number),lower(?))>0"); bindings.push(query); }
+    if (payment) { conditions.push("payment_status=?"); bindings.push(payment); }
+    if (fulfillment) { conditions.push("fulfillment_status=?"); bindings.push(fulfillment); }
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const rows = await env.DB.prepare(`SELECT id,order_number,created_at,payment_status,fulfillment_status,total_cents,customer_name,customer_email,refunded_amount_cents
+      FROM orders ${where} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`).bind(...bindings, limit + 1, offset).all();
+    return json({ orders: rows.results.slice(0, limit), hasMore: rows.results.length > limit, offset }, 200, noCache);
   }
   if (path === "/orders.csv" && method === "GET") {
-    const rows = await env.DB.prepare("SELECT order_number,created_at,payment_status,fulfillment_status,total_cents,customer_name,customer_email,tracking_number FROM orders ORDER BY created_at DESC LIMIT 5000").all();
+    const orders = [];
+    let offset = 0;
+    for (;;) {
+      const page = await env.DB.prepare("SELECT order_number,created_at,payment_status,fulfillment_status,total_cents,customer_name,customer_email,tracking_number FROM orders ORDER BY created_at DESC,id DESC LIMIT 500 OFFSET ?").bind(offset).all();
+      orders.push(...page.results);
+      if (page.results.length < 500) break;
+      offset += page.results.length;
+    }
     const cell = value => {
       let text = String(value ?? "");
       if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
       return `"${text.replace(/"/g, '""')}"`;
     };
-    const csv = [["Order","Created","Payment","Fulfillment","Total cents","Customer name","Customer email","Tracking"], ...rows.results.map(row =>
+    const csv = [["Order","Created","Payment","Fulfillment","Total cents","Customer name","Customer email","Tracking"], ...orders.map(row =>
       [row.order_number,row.created_at,row.payment_status,row.fulfillment_status,row.total_cents,row.customer_name,row.customer_email,row.tracking_number])]
       .map(row => row.map(cell).join(",")).join("\r\n");
     return new Response(csv, { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="orders.csv"', ...noCache } });
@@ -695,23 +821,80 @@ async function adminApi(request, env, path, identity) {
     if (!order) return error("Order not found.", 404, noCache);
     const items = await env.DB.prepare("SELECT product_name,sku,quantity,unit_price_cents,line_total_cents FROM order_items WHERE order_id=?")
       .bind(orderMatch[1]).all();
-    return json({ order: { ...order, shipping_address: parseJson(order.shipping_address_json) }, items: items.results }, 200, noCache);
+    const notifications = await env.DB.prepare("SELECT id,notification_type,status,provider_message_id,attempts,created_at,last_attempt_at,error_code FROM notification_outbox WHERE order_id=? ORDER BY created_at DESC LIMIT 100").bind(orderMatch[1]).all();
+    return json({ order: { ...order, shipping_address: parseJson(order.shipping_address_json) }, items: items.results, notifications: notifications.results }, 200, noCache);
   }
   if (orderMatch && method === "PATCH") {
     let body;
     try { body = await requestJson(request); } catch (e) { return error(e.message, 400, noCache); }
-    const allowed = new Set(["awaiting_fulfillment","processing","shipped","delivered"]);
+    const allowed = new Set(["awaiting_fulfillment","processing","shipped","delivered","cancelled"]);
     if (!allowed.has(body.fulfillment_status)) return error("Select a valid fulfillment status.", 400, noCache);
-    const order = await env.DB.prepare("SELECT payment_status FROM orders WHERE id=?").bind(orderMatch[1]).first();
+    if (request.headers.get("x-confirm-order") !== "yes") return error("Confirm the order update.", 400, noCache);
+    const order = await env.DB.prepare("SELECT payment_status,fulfillment_status,shipping_carrier,tracking_number,customer_email FROM orders WHERE id=?").bind(orderMatch[1]).first();
     if (!order) return error("Order not found.", 404, noCache);
     if (order.payment_status !== "paid") return error("Only paid orders can enter fulfillment.", 409, noCache);
-    const tracking = typeof body.tracking_number === "string" && body.tracking_number.length <= 120 ? body.tracking_number : null;
-    const carrier = typeof body.shipping_carrier === "string" && body.shipping_carrier.length <= 80 ? body.shipping_carrier : null;
-    await env.DB.prepare(`UPDATE orders SET fulfillment_status=?,tracking_number=COALESCE(?,tracking_number),
-      shipping_carrier=COALESCE(?,shipping_carrier),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`)
-      .bind(body.fulfillment_status, tracking, carrier, orderMatch[1]).run();
-    await audit(env, identity.email, "order.fulfillment", "order", orderMatch[1], { status: body.fulfillment_status });
+    const tracking = typeof body.tracking_number === "string" ? body.tracking_number.trim() : order.tracking_number;
+    const carrier = typeof body.shipping_carrier === "string" ? body.shipping_carrier.trim().toUpperCase() : order.shipping_carrier;
+    if ((tracking || carrier) && !trackingUrl(carrier, tracking)) return error("Select USPS, UPS, FedEx, or DHL and provide a valid tracking number.", 400, noCache);
+    if (body.fulfillment_status === "shipped" && !trackingUrl(carrier, tracking)) return error("Add a supported carrier and tracking number before marking the order shipped.", 400, noCache);
+    const transitions = { awaiting_fulfillment: ["awaiting_fulfillment","processing","shipped","cancelled"], processing: ["processing","shipped","cancelled"], shipped: ["shipped","delivered"], delivered: ["delivered"], cancelled: ["cancelled"] };
+    if (!transitions[order.fulfillment_status]?.includes(body.fulfillment_status)) return error("This fulfillment status change is not allowed.", 409, noCache);
+    const notes = typeof body.internal_notes === "string" && body.internal_notes.length <= 5000 ? body.internal_notes : null;
+    if (body.internal_notes != null && notes === null) return error("Internal notes are too long.", 400, noCache);
+    const statusChanged = body.fulfillment_status !== order.fulfillment_status;
+    const trackingChanged = tracking !== order.tracking_number || carrier !== order.shipping_carrier;
+    const noticeType = statusChanged ? ({ processing: "processing", shipped: "shipped", delivered: "delivered", cancelled: "cancelled" })[body.fulfillment_status]
+      : trackingChanged && order.fulfillment_status === "shipped" ? "tracking_update" : null;
+    const notificationId = id();
+    const statements = [env.DB.prepare(`UPDATE orders SET fulfillment_status=?,tracking_number=?,shipping_carrier=?,internal_notes=COALESCE(?,internal_notes),
+      updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND payment_status='paid' AND fulfillment_status=?
+      AND COALESCE(tracking_number,'')=? AND COALESCE(shipping_carrier,'')=?`)
+      .bind(body.fulfillment_status, tracking || null, carrier || null, notes, orderMatch[1], order.fulfillment_status, order.tracking_number || "", order.shipping_carrier || ""),
+      env.DB.prepare(`INSERT INTO admin_audit_logs(id,admin_email,action,entity_type,entity_id,details_json)
+        SELECT ?,?,'order.fulfillment','order',?,? WHERE changes()>0`)
+        .bind(id(), identity.email, orderMatch[1], JSON.stringify({ status: body.fulfillment_status }))];
+    if (noticeType) statements.push(env.DB.prepare(`INSERT OR IGNORE INTO notification_outbox(id,order_id,notification_type,recipient,idempotency_key)
+      SELECT ?,id,?,customer_email,? FROM orders WHERE id=? AND payment_status='paid' AND customer_email IS NOT NULL AND changes()>0
+      AND (SELECT value_json FROM store_settings WHERE key='customerEmailsEnabled')='true'`)
+      .bind(notificationId, noticeType, `order:${orderMatch[1]}:${noticeType}:${carrier || ''}:${tracking || ''}`, orderMatch[1]));
+    const updated = await env.DB.batch(statements);
+    if (!updated[0].meta?.changes) return error("The order changed; refresh and try again.", 409, noCache);
+    if (noticeType) try { await deliverNotification(env, notificationId); } catch { console.error("Order notification deferred"); }
     return json({ updated: true }, 200, noCache);
+  }
+  const notesMatch = path.match(/^\/orders\/([A-Za-z0-9_-]+)\/notes$/);
+  if (notesMatch && method === "PUT") {
+    let body;
+    try { body = await requestJson(request); } catch { return error("Invalid notes.", 400, noCache); }
+    if (typeof body?.notes !== "string" || body.notes.length > 5000) return error("Notes must be text of at most 5000 characters.", 400, noCache);
+    if (!await env.DB.prepare("SELECT id FROM orders WHERE id=?").bind(notesMatch[1]).first()) return error("Order not found.", 404, noCache);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE orders SET internal_notes=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(body.notes, notesMatch[1]),
+      auditStatement(env, identity.email, "order.notes", "order", notesMatch[1])
+    ]);
+    return json({ updated: true }, 200, noCache);
+  }
+  const notificationMatch = path.match(/^\/orders\/([A-Za-z0-9_-]+)\/notifications$/);
+  if (notificationMatch && method === "POST") {
+    if (request.headers.get("x-confirm-notification") !== "yes") return error("Confirm the notification.", 400, noCache);
+    let body; try { body = await requestJson(request); } catch { return error("Invalid request.", 400, noCache); }
+    if (!["order_confirmation", "shipped"].includes(body?.type)) return error("Unsupported notification.", 400, noCache);
+    const order = await env.DB.prepare("SELECT payment_status,fulfillment_status,customer_email,shipping_carrier,tracking_number FROM orders WHERE id=?").bind(notificationMatch[1]).first();
+    if (!order || !order.customer_email || order.payment_status !== "paid" || (body.type === "shipped" && !["shipped","delivered"].includes(order.fulfillment_status))) return error("This notification is unavailable for the order.", 409, noCache);
+    if (body.type === "shipped" && !trackingUrl(order.shipping_carrier, order.tracking_number)) return error("Add a supported carrier and tracking number before resending shipping confirmation.", 409, noCache);
+    const notificationId = id();
+    await env.DB.batch([env.DB.prepare("INSERT INTO notification_outbox(id,order_id,notification_type,recipient,idempotency_key) VALUES(?,?,?,?,?)")
+      .bind(notificationId, notificationMatch[1], body.type, order.customer_email, `resend:${notificationId}`),
+      auditStatement(env, identity.email, "notification.resend", "order", notificationMatch[1], { type: body.type })]);
+    let delivery; try { delivery = await deliverNotification(env, notificationId); } catch { delivery = { ok: false, code: "deferred" }; }
+    return json({ queued: true, delivered: delivery.ok, reason: delivery.ok ? undefined : delivery.code }, 200, noCache);
+  }
+  const retryMatch = path.match(/^\/notifications\/([A-Za-z0-9_-]+)\/retry$/);
+  if (retryMatch && method === "POST") {
+    if (request.headers.get("x-confirm-notification") !== "yes") return error("Confirm the retry.", 400, noCache);
+    const result = await deliverNotification(env, retryMatch[1]);
+    await audit(env, identity.email, "notification.retry", "notification", retryMatch[1], { result: result.code || "accepted" });
+    return json({ delivered: result.ok, reason: result.ok ? undefined : result.code }, 200, noCache);
   }
   return error("Administrative endpoint not found.", 404, noCache);
 }
@@ -768,7 +951,13 @@ async function routeRequest(request, env) {
       return error("Product catalog is temporarily unavailable.", 503);
     }
   }
+  if (path === "/api/public-settings" && request.method === "GET") {
+    const supportUrl = env.DB ? discordUrl(await setting(env, "discordInvitation", "")) : null;
+    return json({ supportUrl: supportUrl || "https://discord.gg/Nfr3SYRqF" }, 200, { "cache-control": "public, max-age=60" });
+  }
   if (path === "/api/checkout" && request.method === "POST") return createCheckout(request, env);
+  if (path === "/api/order/confirmation" && request.method === "POST") return orderLookup(request, env, true);
+  if (path === "/api/order/status" && request.method === "POST") return orderLookup(request, env, false);
   if (path === "/api/webhook" && request.method === "POST") return handleWebhook(request, env);
   const imageMatch = path.match(/^\/api\/images\/([a-f0-9-]+\.(?:jpg|png|webp|avif))$/i);
   if (imageMatch && request.method === "GET") {
@@ -814,21 +1003,42 @@ export default {
     }
   },
   async scheduled(_controller, env) {
-    if (!env.DB || !env.STRIPE_SECRET_KEY) return;
-    const stripe = new Stripe(env.STRIPE_SECRET_KEY, { httpClient: Stripe.createFetchHttpClient() });
-    const rows = await env.DB.prepare(`SELECT DISTINCT o.id,o.stripe_session_id FROM orders o
+    if (!env.DB) return;
+    if (env.STRIPE_SECRET_KEY) {
+      const stripe = new Stripe(env.STRIPE_SECRET_KEY, { httpClient: Stripe.createFetchHttpClient() });
+      const rows = await env.DB.prepare(`SELECT DISTINCT o.id,o.stripe_session_id FROM orders o
       JOIN inventory_reservations r ON r.order_id=o.id
       WHERE o.payment_status='pending' AND o.stripe_session_id IS NOT NULL
       AND r.status='reserved' AND r.expires_at<=?`).bind(new Date().toISOString()).all();
-    for (const row of rows.results) {
+      for (const row of rows.results) {
       try {
         // Reuse the webhook state transition, including its fresh Stripe lookup.
         // A synthetic unique event keeps transient or nonterminal cases retryable.
         const result = await processStripeEvent({ id: `reconcile-${id()}`, type: "checkout.session.expired",
           data: { object: { id: row.stripe_session_id } } }, env, stripe);
-        if (!result.ok) console.error("Reservation reconciliation deferred", { orderId: row.id, status: result.status });
+        if (!result.ok) {
+          console.error("Reservation reconciliation deferred", { orderId: row.id, status: result.status });
+          await queueAdminAlert(env, row.id, "admin_reconciliation", `admin-reconciliation:${row.id}`);
+        }
       } catch {
         console.error("Reservation reconciliation failed", { orderId: row.id });
+        await queueAdminAlert(env, row.id, "admin_reconciliation", `admin-reconciliation:${row.id}`);
+      }
+      }
+    }
+    if (env.ENABLE_EMAIL_RETRIES === "true" && env.RESEND_API_KEY && env.ORDER_LINK_SECRET && ["sandbox","production"].includes(env.DEPLOYMENT_ENV)) {
+      const retryBefore = new Date(Date.now() - 5 * 60_000).toISOString();
+      const safeWindow = new Date(Date.now() - 23 * 60 * 60_000).toISOString();
+      const testRecipient = env.DEPLOYMENT_ENV === "sandbox" ? await setting(env, "sandboxTestRecipient", "") : "";
+      const customerEnabled = await setting(env, "customerEmailsEnabled", false) ? 1 : 0;
+      const adminEnabled = await setting(env, "adminEmailsEnabled", false) ? 1 : 0;
+      const rows = await env.DB.prepare(`SELECT id FROM notification_outbox WHERE status IN ('pending','failed','sending')
+        AND (last_attempt_at IS NULL OR last_attempt_at<?) AND (attempts=0 OR first_attempt_at>=?)
+        AND (?='production' OR (?<>'' AND lower(recipient)=lower(?)))
+        AND ((notification_type LIKE 'admin_%' AND ?=1) OR (notification_type NOT LIKE 'admin_%' AND ?=1))
+        ORDER BY created_at LIMIT 25`).bind(retryBefore, safeWindow, env.DEPLOYMENT_ENV, testRecipient, testRecipient, adminEnabled, customerEnabled).all();
+      for (const row of rows.results) {
+        try { await deliverNotification(env, row.id); } catch { console.error("Notification retry deferred"); }
       }
     }
   }

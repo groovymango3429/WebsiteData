@@ -1,0 +1,1 @@
+This folder contains the built output assets for the worker "websitedata" generated at 2026-12-01T22:57:44.351Z.

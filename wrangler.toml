@@ -1,13 +1,17 @@
 name = "websitedata"
 main = "src/worker.js"
 compatibility_date = "2026-12-01"
-workers_dev = true
+workers_dev = false
+preview_urls = false
 # Preserve dashboard-managed non-secret Access bindings when deploying.
 keep_vars = true
 routes = [
   { pattern = "yagacircuits.com", custom_domain = true },
   { pattern = "www.yagacircuits.com", custom_domain = true }
 ]
+
+[vars]
+DEPLOYMENT_ENV = "production"
 
 [assets]
 directory = "./public"

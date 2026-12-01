@@ -6,6 +6,10 @@ compatibility_date = "2026-12-01"
 workers_dev = true
 keep_vars = true
 
+[vars]
+DEPLOYMENT_ENV = "sandbox"
+ENABLE_EMAIL_RETRIES = "false"
+
 [assets]
 directory = "./public"
 binding = "ASSETS"
@@ -19,3 +23,6 @@ database_id = "REPLACE_WITH_SANDBOX_DATABASE_ID"
 
 [observability]
 enabled = true
+
+[triggers]
+crons = ["*/10 * * * *"]
