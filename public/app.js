@@ -1,5 +1,6 @@
 const CART_KEY = "yaga-circuits-cart";
 const DISCORD_URL = "https://discord.gg/Nfr3SYRqF";
+const CHECKOUT_ENDPOINT = "/api/checkout";
 
 const app = document.querySelector("#app");
 let products = [];
@@ -77,9 +78,9 @@ const productPrice = (product) => {
 
 const route = () => {
   try {
-    const path = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
+    const path = decodeURIComponent(location.hash.replace(/^#\/?/, "").split("?")[0]);
     const parts = path.split("/");
-    return { page: parts[0] || "home", id: parts[1] || "" };
+    return { page: parts[0] || "home", id: parts[1] || "", query: parts.slice(2).join("/") };
   } catch {
     return { page: "home", id: "" };
   }
@@ -248,7 +249,6 @@ const productPage = (id) => {
       ? renderValue(product.reviews) : "" }
   ].filter((tab) => tab.content);
   const otherProducts = products.filter((item) => item.id !== product.id).slice(0, 3);
-  const checkoutUrl = hostedCheckoutUrl(product.paymentLink);
   const quantityLimit = stockLimit(product);
   return `<div class="breadcrumb"><a href="#/">Home</a><span>/</span><a href="#/shop">Shop</a><span>/</span><span>${escapeHTML(product.name)}</span></div>
     <section class="product-detail section ${images.length ? "" : "product-detail-no-image"}">
@@ -266,7 +266,7 @@ const productPage = (id) => {
           <label for="product-quantity">Quantity</label>
           <div class="quantity-control"><button type="button" data-quantity="-1" aria-label="Decrease quantity">−</button><input id="product-quantity" type="number" min="1" ${quantityLimit !== null ? `max="${Math.max(1, quantityLimit)}"` : ""} value="1" aria-label="Quantity"><button type="button" data-quantity="1" aria-label="Increase quantity">+</button></div>
           <button class="button button-primary add-to-cart" type="button" data-add="${escapeHTML(product.id)}" ${isUnavailable(product) ? "disabled" : ""}>${isUnavailable(product) ? "Unavailable" : "Add to cart"}</button>
-          ${checkoutUrl ? `<a class="button button-outline buy-now" href="${escapeHTML(checkoutUrl)}" target="_blank" rel="noopener noreferrer">Buy now securely</a>` : `<p class="checkout-unavailable">Online checkout is not configured. No payment information is collected here.</p>`}
+          <p class="checkout-unavailable">Add items to your cart to check out securely.</p>
         </div>
       </div>
     </section>
@@ -301,7 +301,7 @@ const cartPage = () => {
       </article>`;
     }).join("")}</div>
     <aside class="cart-summary"><h2>Order summary</h2><div class="summary-row"><span>Subtotal</span><strong>${total === null ? (currencies.size > 1 ? "Multiple currencies" : "Price not configured") : money(total, entries[0].product.currency)}</strong></div><p>Shipping and taxes are not included.</p>
-      <button class="button button-disabled checkout-button" type="button" disabled>Checkout unavailable</button><p class="checkout-unavailable">Secure multi-product checkout is not configured. No payment information is collected here.</p>
+      <button class="button button-primary checkout-button" type="button">Continue to secure checkout</button><p class="checkout-unavailable" role="status">Prices and availability are confirmed securely at checkout.</p>
       <a class="text-link" href="#/shop">Continue shopping →</a></aside></div>
     <p class="cart-notice">Your cart is saved on this device. Product availability and prices may change.</p></section>`;
 };
@@ -310,6 +310,7 @@ const pageHeading = (title, intro = "") => `<section class="page-heading"><p cla
 const discordLink = `<a href="${DISCORD_URL}" target="_blank" rel="noopener noreferrer">Join the Yaga Circuits Discord</a>`;
 const supportPage = () => `${pageHeading("Support", "For product questions, setup help, and customer support.")}<section class="section text-page contact-page"><p>Contact the Yaga Circuits team through ${discordLink}.</p><a class="button button-primary" href="${DISCORD_URL}" target="_blank" rel="noopener noreferrer">Get support on Discord</a></section>`;
 const shippingPage = () => `${pageHeading("Shipping &amp; returns")}<section class="section text-page"><div class="policy-warning"><strong>Draft information — confirm and replace before accepting orders.</strong> Update shipping, returns, and warranty details with accurate business policies.</div><h2>Shipping</h2><p>Shipping options, delivery estimates, and rates have not been confirmed.</p><h2>Returns and refunds</h2><p>Return and refund terms have not been confirmed. For support, ${discordLink}.</p><h2>Warranty</h2><p>Warranty terms have not been confirmed. Update this page before enabling sales.</p></section>`;
+const checkoutResultPage = (success) => `<section class="empty-state page-empty"><p class="eyebrow">SECURE CHECKOUT</p><h1>${success ? "Checkout returned" : "Checkout cancelled"}</h1><p>${success ? "Payment confirmation is processed securely by the payment provider. This page does not confirm payment." : "No order was confirmed. Your cart is still available."}</p><a class="button button-primary" href="${success ? "#/shop" : "#/cart"}">${success ? "Continue shopping" : "Return to cart"}</a></section>`;
 
 const render = () => {
   if (!app || !products.length) return;
@@ -323,6 +324,7 @@ const render = () => {
     case "support":
     case "contact": content = supportPage(); title = "Support"; break;
     case "shipping": content = shippingPage(); title = "Shipping & Returns"; break;
+    case "checkout": content = checkoutResultPage(id === "success"); title = "Checkout"; break;
   }
   app.innerHTML = content;
   document.title = `${title} — Yaga Circuits`;
@@ -398,6 +400,28 @@ const bindPageControls = () => {
     input.value = Math.max(1, Math.min(max, Number(input.value) + Number(button.dataset.quantity)));
   }));
   document.querySelectorAll("[data-cart-action]").forEach((button) => button.addEventListener("click", () => changeCart(button.dataset.id, button.dataset.cartAction)));
+  document.querySelector(".checkout-button")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = "Connecting to secure checkout…";
+    try {
+      const response = await fetch(CHECKOUT_ENDPOINT, {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+        body: JSON.stringify({ items: getCart().map(({ id, quantity }) => ({ id, quantity })) })
+      });
+      const result = await response.json();
+      if (!response.ok || typeof result.url !== "string") throw new Error(result.error || "Checkout is unavailable.");
+      const checkout = new URL(result.url);
+      if (checkout.protocol !== "https:" || !(checkout.hostname === "stripe.com" || checkout.hostname.endsWith(".stripe.com"))) throw new Error("Checkout returned an invalid destination.");
+      location.assign(checkout.href);
+    } catch (error) {
+      const notice = document.querySelector(".checkout-unavailable");
+      if (notice) notice.textContent = error.message || "Checkout could not be started. Please try again.";
+      button.disabled = false;
+      button.textContent = "Continue to secure checkout";
+    }
+  });
   document.querySelectorAll("[data-gallery-index]").forEach((button) => button.addEventListener("click", () => {
     const image = productImages(products.find((item) => item.id === route().id))[Number(button.dataset.galleryIndex)];
     const mainImage = document.querySelector(".main-product-image");
@@ -440,20 +464,30 @@ document.querySelector("#header-search")?.addEventListener("submit", (event) => 
 document.querySelector("#year").textContent = String(new Date().getFullYear());
 window.addEventListener("hashchange", render);
 
-fetch("/products.json", { cache: "no-store" }).then((response) => {
+fetch("/api/products", { cache: "no-store" }).then((response) => {
   if (!response.ok) throw new Error(`Unable to load product data (${response.status})`);
   return response.json();
 }).then((data) => {
-  if (!Array.isArray(data)) throw new Error("Product data must be a list");
+  if (!data || !Array.isArray(data.products)) throw new Error("Product data must contain a product list");
   const identifiers = new Set();
-  for (const product of data) {
+  for (const product of data.products) {
     if (!product || typeof product !== "object" || typeof product.id !== "string" || !product.id.trim()
       || typeof product.name !== "string" || !product.name.trim() || identifiers.has(product.id)) {
       throw new Error("Each product must have a unique ID and a name");
     }
     identifiers.add(product.id);
   }
-  products = data;
+  products = data.products.map((product) => {
+    if (typeof product.price === "string") {
+      const match = product.price.trim().match(/^\$?(\d+)(?:\.(\d{1,2}))?$/);
+      if (match) product.price = Number(match[1]) + Number((match[2] || "").padEnd(2, "0")) / 100;
+    }
+    if (!Number.isInteger(product.stockQuantity) && typeof product.availability === "string") {
+      const stock = product.availability.match(/^(\d+)\s+(?:left|in stock)/i);
+      if (stock) product.stockQuantity = Number(stock[1]);
+    }
+    return product;
+  });
   render();
 }).catch((error) => {
   console.error("Unable to render the storefront:", error);
