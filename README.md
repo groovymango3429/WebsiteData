@@ -1,70 +1,117 @@
 # Yaga Circuits
 
-A lightweight, responsive storefront for Yaga Circuits, built with HTML, CSS, vanilla JavaScript, and a product catalog in JSON. It runs as a static site on Cloudflare Workers Static Assets; it does not collect card details or simulate payment processing.
+A lightweight, responsive storefront built with HTML, CSS, vanilla JavaScript, and a centralized JSON product catalog. Cloudflare Workers Static Assets serves the files in `public/`; this site does not collect card details or simulate payments.
 
 ## Run locally
 
-From the project directory, start any static file server, for example:
+Serve `public/` over HTTP so the browser can fetch the catalog:
 
 ```sh
 python3 -m http.server 8000 --directory public
 ```
 
-Open [http://localhost:8000](http://localhost:8000). Loading the catalog with `fetch()` requires serving the files over HTTP rather than opening `index.html` directly.
+Open [http://localhost:8000](http://localhost:8000).
 
-## Add or edit products
+## Edit the product catalog
 
-Edit [`public/products.json`](public/products.json). Each product has:
+All product data is in [`public/products.json`](public/products.json). The file must contain a valid JSON array. Each product must have a unique, non-empty `id` and `name`; every other property is optional. Add or remove properties and products here without changing `app.js` or `index.html`. The site validates those essential identifiers when it loads and renders no section for an omitted or empty optional field.
 
-- `id`: unique URL-safe identifier.
-- `name`, `category`, `price`, `currency`, `availability`, and `stock`.
-- `image`: a path to an image in the site, and `imageAlt`: its accessible description.
-- `images`: an optional array of `{ "src", "alt" }` objects for a product gallery. When omitted, the primary `image` is used.
-- `shortDescription`, `description`, and `specifications`.
-- Optional `sku`, `compatibility`, `included`, `excluded`, `documentation`, and `tutorials` fields. Leave facts out of the catalog until they have been verified.
-- Optional `dateAdded` in an ISO date format, used to sort newest products first.
-- `paymentLink`: an optional HTTPS URL to that product’s externally hosted Stripe Payment Link or other legitimate hosted checkout.
+| Field | Type and purpose |
+| --- | --- |
+| `id` | Required unique URL-safe string used in product URLs and the cart. Keep IDs stable when editing a product. |
+| `name` | Required product name. |
+| `modelNumber`, `sku`, `hardwareRevision` | Optional product identifiers, all strings. |
+| `category` | Optional category string used by shop filters. |
+| `price`, `salePrice` | Optional numbers in major currency units; `salePrice` is shown as the current price when present. |
+| `currency` | Optional ISO 4217 currency code such as `USD`; defaults to USD for display only. |
+| `stockQuantity` | Optional non-negative integer. Omit it rather than guessing; when set to zero the product cannot be added to the cart. |
+| `availability` | Optional truthful status text. Without a quantity or status the storefront says availability is unconfirmed. |
+| `shortDescription`, `fullDescription` | Optional strings. The full description supports separate paragraphs using `\n\n`. |
+| `images` | Optional array of image paths or `{ "src": "/images/product.webp", "alt": "Accurate image description" }` objects. Put files under `public/images/`; omit unknown or unavailable images. |
+| `imageAlt` | Optional fallback alt text for string-based `images` entries or a legacy single `image` path. Prefer an `alt` value on each image object. |
+| `capabilities`, `features` | Optional arrays of strings. |
+| `materialsAndConstruction` | Optional array of strings describing verified materials and construction. |
+| `hardwareSpecifications` | Optional object of specification labels and values. Values may be strings, numbers, arrays, or objects. Mark unverified values with `{ "value": "", "status": "unconfirmed" }`; the product page displays “Unconfirmed.” |
+| `softwareRequirements`, `compatibility` | Optional arrays of strings or objects containing confirmed requirements and compatibility details. |
+| `whatsIncluded`, `whatsNotIncluded`, `requiredAccessories` | Optional arrays describing package contents and required accessories. |
+| `powerRequirements`, `dimensions`, `weight` | Optional values (usually a string or a structured object). Mark unknown specifications unconfirmed or omit them. |
+| `operatingInstructions`, `warrantyInformation`, `supportInformation` | Optional string, list, or structured information. Product-specific support can supplement—but not replace—the Discord support link. |
+| `paymentLink` | Optional public HTTPS hosted-checkout URL for that product. Never put a secret key here. |
+| `featured` | Optional boolean. Set to `true` to feature the product on the home page. |
+| `releaseDate` | Optional date string, preferably `YYYY-MM-DD`, used by the shop's release-date sort. |
+| `reviews` | Optional array of genuine, approved review content. Leave it out when there are no reviews; none are generated by the storefront. |
 
-Prices are numeric major currency units (for example, `29.00` USD). Stock is a non-negative integer and drives availability, quantity limits, and add-to-cart behavior. The cart is stored in the visitor’s browser using localStorage.
+Example optional fields:
 
-## Add product images
+```json
+{
+  "id": "sample-device",
+  "name": "Sample Device",
+  "hardwareSpecifications": {
+    "Power requirements": { "value": "", "status": "unconfirmed" },
+    "Weight": "Add a verified value here"
+  },
+  "features": ["Add only verified features here"]
+}
+```
 
-Put optimized product images in `public/images/`, preferably WebP or AVIF for photographs, then update the product’s `image`, `imageAlt`, and optional `images` values in `public/products.json`. The included SVGs are original illustrative placeholders, not photographs or final product representations. Replace them with accurate product imagery before launch. Keep files reasonably small and provide a meaningful alt description.
+Do not add unverified performance, stock, compatibility, certification, or package-content claims. Do not publish component part numbers, circuit details, supplier information, manufacturing costs, or proprietary source code. The current Yaga Pulse image is clearly marked as an illustrative placeholder; replace it with an accurate image before sales.
 
-## Configure secure checkout
+## Images and optional page sections
 
-Checkout is deliberately disabled by default. No payment data is accepted by this site.
+Use optimized images in `public/images/` and reference them with paths beginning `/images/`. Descriptive alt text belongs beside each image in `images`. Empty arrays, missing images, empty technical fields, and omitted catalog fields are safe: product pages hide empty information tabs and sections. Reviews appear only when actual review data is supplied.
 
-1. Create a real hosted checkout with a payment provider such as Stripe. Use Stripe’s dashboard to create Payment Links; never add secret keys or credentials to this repository.
-2. To enable **Buy now** for a particular product, add its public hosted Payment Link URL to that product’s `paymentLink` property in `public/products.json`. Confirm the link’s currency, price, shipping, tax, inventory, and success/cancel behavior with the provider.
-3. The cart’s checkout button can be enabled by setting `CHECKOUT_URL` near the top of `app.js` to a legitimate provider-hosted checkout URL that supports the exact cart/order being submitted. A static Payment Link for one product does not automatically represent a multi-item cart. Do not enable this unless your hosted checkout correctly handles the cart and order details. For dynamic carts, use a secure server-side checkout integration rather than placing secrets or payment logic in frontend code.
-4. Test with the provider’s test mode and then confirm live configuration before accepting orders.
+## Hosted checkout and secure cart payments
 
-## Edit policies and business information
+Checkout is disabled until a valid HTTPS URL is set in a product's `paymentLink`. No payment processor secrets belong in frontend code, `products.json`, Git history, or a public repository.
 
-Update the About, Contact, and Documentation copy in `app.js`. Shipping and returns, Privacy Policy, and Terms of Service contain explicit draft placeholders; replace them with accurate company policies and obtain legal review before publishing. The Discord invitation is shared in the contact page, documentation, product details, and footer.
+### Product-specific hosted payment links
+
+1. Create a product and hosted Payment Link in the payment provider's dashboard. Configure the product's actual price, currency, shipping, tax, inventory behavior, and post-payment redirect with the provider.
+2. Test the link in the provider's test mode and make sure it represents the intended product and order.
+3. Add the provider's public HTTPS checkout URL to that product's `paymentLink` value in `public/products.json`. The product page displays **Buy now securely** only for a valid HTTPS URL; otherwise it clearly says checkout is unavailable.
+4. Repeat for each product and recheck catalog data and links before publishing. A product Payment Link is independent of the contents of the browser cart.
+
+### Secure multi-product cart checkout with a Cloudflare Worker
+
+The static cart intentionally has no active checkout. A secure implementation needs a Worker endpoint (and an order/inventory store such as Cloudflare D1 or another trusted database):
+
+1. The browser sends only product IDs and requested quantities to a same-origin Worker endpoint. Never accept a client-supplied unit price, total, currency, discount, stock count, or payment status as authoritative.
+2. The Worker loads current product/price/availability data from a trusted server-side catalog or database, validates each ID and positive integer quantity, checks inventory and allowed limits, and calculates totals from server-controlled prices. Do not trust `products.json` values sent back by the browser to calculate an order.
+3. The Worker creates a hosted checkout session using the provider's server SDK/API and the verified line items. Keep the provider secret in a Worker secret, for example:
+
+   ```sh
+   npx wrangler secret put STRIPE_SECRET_KEY
+   npx wrangler secret put STRIPE_WEBHOOK_SECRET
+   ```
+
+   Enter the secret only at the secure prompt. Do not use a `vars` entry for secrets or commit a `.dev.vars` file. Configure separate test and live credentials, and do not enable live checkout until test flows and policies are complete.
+4. Configure a provider webhook endpoint on the Worker. Read the unmodified request body, verify the provider's signature using its official library and the `STRIPE_WEBHOOK_SECRET` Worker secret, reject invalid signatures, and process only expected event types and successful payment states. Never fulfill an order based only on the browser redirect or checkout return page.
+5. Make webhook processing idempotent using the provider event/session ID and a unique order ID. Persist the verified order, customer/order references needed for fulfillment, line items, amounts, currency, payment state, and timestamps in a protected database. Avoid storing payment-card data.
+6. Reserve inventory during checkout if appropriate, then adjust stock only from verified order events. Release expired/failed reservations, handle refunds/cancellations, and reconcile provider orders against inventory. Add appropriate access controls, retention limits, logging without secrets, rate limits, and error handling.
+7. Test successful, cancelled, failed, duplicate-webhook, invalid-signature, stale-price, unavailable-item, and oversold-quantity cases in test mode. Verify order records and inventory changes before switching to live payments.
+
+Cloudflare Worker secrets are configured per Worker environment with Wrangler or the Cloudflare dashboard. Use the same Worker deployment and existing static-asset binding; do not change the frontend to call a third-party secret-bearing endpoint.
+
+## Support and policies
+
+Discord is the customer-support channel: [Yaga Circuits Discord](https://discord.gg/Nfr3SYRqF). There are no displayed email addresses, mail links, or email contact forms. The **Support** navigation link opens Discord; the `#/support` page also provides the invitation.
+
+Shipping, returns, and warranty copy is intentionally marked as unconfirmed in the editable Shipping & Returns page in `public/app.js`; replace it with accurate, reviewed terms before accepting orders. Product-specific warranty details can be edited in `warrantyInformation` in `products.json`. Privacy and Terms placeholder pages have been removed; publish accurate, reviewed policies before enabling live sales.
 
 ## Deploy to Cloudflare Workers
 
-The included [`wrangler.toml`](wrangler.toml) serves the repository as static assets. Install Wrangler or use the Cloudflare dashboard, authenticate with your Cloudflare account, and from this project directory run:
+The existing [`wrangler.toml`](wrangler.toml) serves static files from `./public`. Keep the Cloudflare GitHub integration or deploy from this directory with Wrangler:
 
 ```sh
 npx wrangler deploy
 ```
 
-If Wrangler is not installed locally, `npx` can invoke it without adding a project dependency. Review Cloudflare’s current Workers Static Assets setup and your account limits before deployment. No paid services are required for the static site itself.
-
-## Connect `yagacircuits.com`
-
-1. Add `yagacircuits.com` as a Cloudflare zone and update the domain registrar’s nameservers if prompted.
-2. In the Cloudflare dashboard, open **Workers & Pages**, select the deployed `yaga-circuits` Worker, and add `yagacircuits.com` and `www.yagacircuits.com` as custom domains as desired.
-3. Choose the canonical hostname and configure a redirect from the alternate hostname. The canonical metadata and sitemap currently use `https://yagacircuits.com/`.
-4. Verify HTTPS, domain routing, and the sitemap and robots files after DNS has propagated.
+The catalog is fetched from `/products.json` with browser caching disabled so a changed catalog is picked up promptly. Cloudflare serves that path from the existing static asset directory. No payment keys or payment-processing code are required for the static storefront.
 
 ## Before launch
 
-- Replace all placeholder product details, prices, stock counts, and illustrative art with accurate approved information.
-- Complete and review the shipping, returns, privacy, and terms pages.
-- Confirm business email and Discord invitation details.
-- Configure and verify hosted payment links or a secure cart checkout before enabling purchase links.
-- Check the deployed site on mobile and desktop, and test navigation, filters, cart persistence, stock limits, and all external payment links.
+- Replace the illustrative product image and verify every catalog statement, price, stock quantity, and payment URL.
+- Replace draft shipping, returns, and warranty information and publish accurate privacy/terms policies.
+- Test product routes, images, catalog tabs, mobile layouts, cart behavior, and checkout in payment-provider test mode.
+- Verify webhook signatures, order tracking, inventory handling, and failure cases before accepting real payments.
