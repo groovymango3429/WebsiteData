@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620">
+  <rect width="800" height="620" fill="#eef1f3"/>
+  <g fill="none" stroke="#d4dce2" stroke-width="1"><path d="M0 70h800M0 140h800M0 210h800M0 280h800M0 350h800M0 420h800M0 490h800M0 560h800M80 0v620M160 0v620M240 0v620M320 0v620M400 0v620M480 0v620M560 0v620M640 0v620M720 0v620"/></g>
+  <g transform="rotate(7 400 310)"><rect x="218" y="132" width="362" height="354" rx="4" fill="#296e60"/><rect x="239" y="153" width="320" height="312" fill="#328473"/>
+    <path d="M239 220h80v39h49m191-40h-67v41h-50m-203 112h69v-43h76m175 44h-61v-43h-38M310 465v-59h43v-42m122 101v-51h-39v-46" fill="none" stroke="#9bc7ba" stroke-width="4"/>
+    <rect x="326" y="216" width="142" height="138" rx="4" fill="#d9dfd9"/><rect x="344" y="234" width="106" height="102" fill="#b9c3c0"/><circle cx="397" cy="285" r="37" fill="#34414a"/><circle cx="397" cy="285" r="25" fill="#7f9e9a"/><circle cx="397" cy="285" r="14" fill="#293741"/><circle cx="397" cy="285" r="6" fill="#3c8dff"/>
+    <rect x="272" y="326" width="33" height="50" fill="#d4d5cc"/><rect x="496" y="202" width="32" height="53" fill="#d4d5cc"/>
+    <g fill="#d1ad55"><circle cx="280" cy="176" r="8"/><circle cx="518" cy="176" r="8"/><circle cx="280" cy="440" r="8"/><circle cx="518" cy="440" r="8"/></g>
+    <text x="318" y="407" fill="#edf6f1" font-family="monospace" font-size="16" letter-spacing="2">SENSOR MODULE</text>
+  </g><text x="36" y="578" fill="#71808b" font-family="monospace" font-size="12" letter-spacing="2">PRODUCT STUDY · PLACEHOLDER</text>
+</svg>

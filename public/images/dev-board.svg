@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620">
+  <rect width="800" height="620" fill="#eef1f3"/>
+  <g fill="none" stroke="#d4dce2" stroke-width="1"><path d="M0 70h800M0 140h800M0 210h800M0 280h800M0 350h800M0 420h800M0 490h800M0 560h800M80 0v620M160 0v620M240 0v620M320 0v620M400 0v620M480 0v620M560 0v620M640 0v620M720 0v620"/></g>
+  <g transform="rotate(-8 400 310)"><rect x="217" y="128" width="365" height="360" rx="3" fill="#17604f"/><rect x="243" y="154" width="313" height="309" fill="#20715e"/>
+    <g fill="none" stroke="#78b8a5" stroke-width="3"><path d="M269 202h75v36h41m110-36h-46v36h-45m-135 123h69v-38h55m139 38h-49v-38h-39M304 455v-47h34v-34m134 81v-47h-34v-34"/></g>
+    <g fill="#c6a762"><circle cx="278" cy="183" r="8"/><circle cx="522" cy="183" r="8"/><circle cx="278" cy="434" r="8"/><circle cx="522" cy="434" r="8"/></g>
+    <rect x="370" y="246" width="103" height="98" fill="#171e25"/><rect x="385" y="261" width="73" height="68" fill="#27333d"/><path d="M360 258h10m-10 17h10m-10 17h10m-10 17h10m-10 17h10m103-68h10m-10 17h10m-10 17h10m-10 17h10m-10 17h10" stroke="#c1c9cc" stroke-width="3"/>
+    <rect x="292" y="269" width="42" height="32" fill="#e1e3dc"/><rect x="492" y="370" width="38" height="35" fill="#c9d0ce"/><rect x="316" y="348" width="25" height="51" fill="#1e272d"/>
+    <g fill="#e0b745"><circle cx="342" cy="194" r="5"/><circle cx="365" cy="194" r="5"/><circle cx="388" cy="194" r="5"/><circle cx="411" cy="194" r="5"/><circle cx="434" cy="194" r="5"/><circle cx="457" cy="194" r="5"/></g>
+    <text x="284" y="425" fill="#d0e4dd" font-family="monospace" font-size="16" letter-spacing="3">YAGA / YC-01</text>
+  </g><text x="36" y="578" fill="#71808b" font-family="monospace" font-size="12" letter-spacing="2">PRODUCT STUDY · PLACEHOLDER</text>
+</svg>

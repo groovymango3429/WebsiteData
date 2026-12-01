@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620">
+  <rect width="800" height="620" fill="#eef1f3"/>
+  <g fill="none" stroke="#d4dce2" stroke-width="1"><path d="M0 70h800M0 140h800M0 210h800M0 280h800M0 350h800M0 420h800M0 490h800M0 560h800M80 0v620M160 0v620M240 0v620M320 0v620M400 0v620M480 0v620M560 0v620M640 0v620M720 0v620"/></g>
+  <g transform="rotate(-6 400 310)"><rect x="218" y="130" width="365" height="360" rx="3" fill="#255b50"/><rect x="240" y="152" width="320" height="316" fill="#327465"/>
+    <path d="M240 227h82v31h50m188-31h-66v35h-54m-200 116h72v-43h73m175 44h-62v-42h-44M292 468v-60h47v-40m136 100v-57h-43v-43" fill="none" stroke="#9ec8bb" stroke-width="4"/>
+    <rect x="361" y="246" width="128" height="116" fill="#171f26"/><rect x="378" y="263" width="94" height="82" fill="#263640"/>
+    <path d="M420 245v-31q0-24 24-24h47q25 0 25-26v-23" fill="none" stroke="#d5aa4a" stroke-width="5"/><circle cx="516" cy="171" r="6" fill="#d5aa4a"/>
+    <rect x="278" y="273" width="53" height="70" fill="#c8d0cb"/><rect x="502" y="324" width="31" height="45" fill="#c8d0cb"/>
+    <g fill="#d1ad55"><circle cx="278" cy="177" r="8"/><circle cx="522" cy="177" r="8"/><circle cx="278" cy="444" r="8"/><circle cx="522" cy="444" r="8"/></g>
+    <g fill="#d8e1de"><circle cx="349" cy="205" r="5"/><circle cx="372" cy="205" r="5"/><circle cx="395" cy="205" r="5"/><circle cx="418" cy="205" r="5"/></g>
+    <text x="331" y="420" fill="#e3f0e9" font-family="monospace" font-size="16" letter-spacing="3">YC / NODE 01</text>
+  </g><text x="36" y="578" fill="#71808b" font-family="monospace" font-size="12" letter-spacing="2">PRODUCT STUDY · PLACEHOLDER</text>
+</svg>

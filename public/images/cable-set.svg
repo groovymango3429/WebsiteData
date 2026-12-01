@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620">
+  <rect width="800" height="620" fill="#eef1f3"/>
+  <g fill="none" stroke="#d4dce2" stroke-width="1"><path d="M0 70h800M0 140h800M0 210h800M0 280h800M0 350h800M0 420h800M0 490h800M0 560h800M80 0v620M160 0v620M240 0v620M320 0v620M400 0v620M480 0v620M560 0v620M640 0v620M720 0v620"/></g>
+  <g fill="none" stroke-linecap="round" stroke-width="12">
+    <path d="M294 348c-113-21-85-145 26-145s158 167 272 110c91-45 33-139-31-119" stroke="#176cff"/>
+    <path d="M298 365c-84 61-140-24-89-84 58-67 181 29 228 113 36 65 116 49 141-3" stroke="#d84c43"/>
+    <path d="M310 329c-69-57-19-130 46-116 70 15 73 123 126 146 55 24 108-15 119-63" stroke="#d5ae48"/>
+    <path d="M316 379c-13 86 83 105 122 42 45-73-9-143-63-173" stroke="#343f48"/>
+  </g>
+  <g fill="#202c35"><rect x="273" y="338" width="21" height="21" rx="3"/><rect x="545" y="187" width="21" height="21" rx="3"/><rect x="199" y="265" width="21" height="21" rx="3"/><rect x="569" y="384" width="21" height="21" rx="3"/></g>
+  <g fill="#b1bbc2"><rect x="267" y="333" width="8" height="31"/><rect x="566" y="182" width="8" height="31"/><rect x="193" y="260" width="8" height="31"/><rect x="590" y="379" width="8" height="31"/></g>
+  <text x="36" y="578" fill="#71808b" font-family="monospace" font-size="12" letter-spacing="2">PRODUCT STUDY · PLACEHOLDER</text>
+</svg>
