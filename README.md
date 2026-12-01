@@ -19,14 +19,17 @@ Edit [`public/products.json`](public/products.json). Each product has:
 - `id`: unique URL-safe identifier.
 - `name`, `category`, `price`, `currency`, `availability`, and `stock`.
 - `image`: a path to an image in the site, and `imageAlt`: its accessible description.
+- `images`: an optional array of `{ "src", "alt" }` objects for a product gallery. When omitted, the primary `image` is used.
 - `shortDescription`, `description`, and `specifications`.
+- Optional `sku`, `compatibility`, `included`, `excluded`, `documentation`, and `tutorials` fields. Leave facts out of the catalog until they have been verified.
+- Optional `dateAdded` in an ISO date format, used to sort newest products first.
 - `paymentLink`: an optional HTTPS URL to that product’s externally hosted Stripe Payment Link or other legitimate hosted checkout.
 
 Prices are numeric major currency units (for example, `29.00` USD). Stock is a non-negative integer and drives availability, quantity limits, and add-to-cart behavior. The cart is stored in the visitor’s browser using localStorage.
 
 ## Add product images
 
-Put optimized product images in `public/images/`, preferably WebP or AVIF for photographs, then update the product’s `image` and `imageAlt` values in `public/products.json`. The included SVGs are original illustrative placeholders, not photographs or final product representations. Replace them with accurate product imagery before launch. Keep files reasonably small and provide a meaningful alt description.
+Put optimized product images in `public/images/`, preferably WebP or AVIF for photographs, then update the product’s `image`, `imageAlt`, and optional `images` values in `public/products.json`. The included SVGs are original illustrative placeholders, not photographs or final product representations. Replace them with accurate product imagery before launch. Keep files reasonably small and provide a meaningful alt description.
 
 ## Configure secure checkout
 
@@ -39,7 +42,7 @@ Checkout is deliberately disabled by default. No payment data is accepted by thi
 
 ## Edit policies and business information
 
-Update the About and Contact copy in `app.js`. The email and Discord details are contact placeholders. Shipping and returns, Privacy Policy, and Terms of Service contain explicit draft placeholders; replace them with accurate company policies and obtain legal review before publishing.
+Update the About, Contact, and Documentation copy in `app.js`. Shipping and returns, Privacy Policy, and Terms of Service contain explicit draft placeholders; replace them with accurate company policies and obtain legal review before publishing. The Discord invitation is shared in the contact page, documentation, product details, and footer.
 
 ## Deploy to Cloudflare Workers
 

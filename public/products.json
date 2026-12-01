@@ -9,14 +9,12 @@
     "stock": 18,
     "image": "/images/dev-board.svg",
     "imageAlt": "Illustrated placeholder image of a compact development board",
+    "images": [
+      { "src": "/images/dev-board.svg", "alt": "Illustrated placeholder image of a compact development board" }
+    ],
     "shortDescription": "A flexible foundation for your next embedded project.",
     "description": "A versatile, compact development board for prototyping connected devices, sensor interfaces, and custom embedded projects. Product details shown here are placeholders pending final specifications.",
-    "specifications": [
-      { "label": "Form factor", "value": "Compact development board" },
-      { "label": "Connectivity", "value": "USB-C (placeholder)" },
-      { "label": "Operating voltage", "value": "3.3 V logic (placeholder)" },
-      { "label": "Included", "value": "Development board only (placeholder)" }
-    ],
+    "specifications": [],
     "paymentLink": ""
   },
   {
@@ -29,14 +27,12 @@
     "stock": 12,
     "image": "/images/sensor-kit.svg",
     "imageAlt": "Illustrated placeholder image of an electronic sensor module",
+    "images": [
+      { "src": "/images/sensor-kit.svg", "alt": "Illustrated placeholder image of an electronic sensor module" }
+    ],
     "shortDescription": "A ready-to-explore sensor module for rapid prototyping.",
     "description": "Start measuring and experimenting with this sensor module placeholder. Final sensor type, compatibility, and performance data should be added before publication.",
-    "specifications": [
-      { "label": "Module type", "value": "Sensor module (placeholder)" },
-      { "label": "Interface", "value": "I²C (placeholder)" },
-      { "label": "Supply voltage", "value": "3.3–5 V (placeholder)" },
-      { "label": "Board dimensions", "value": "TBD" }
-    ],
+    "specifications": [],
     "paymentLink": ""
   },
   {
@@ -49,14 +45,12 @@
     "stock": 3,
     "image": "/images/wireless-node.svg",
     "imageAlt": "Illustrated placeholder image of a wireless electronics module",
+    "images": [
+      { "src": "/images/wireless-node.svg", "alt": "Illustrated placeholder image of a wireless electronics module" }
+    ],
     "shortDescription": "A compact platform for connected device experiments.",
     "description": "A small wireless node intended for connected-device prototypes and embedded experiments. Radio certification and final technical specifications must be confirmed before sale.",
-    "specifications": [
-      { "label": "Radio", "value": "Wireless module (placeholder)" },
-      { "label": "Antenna", "value": "PCB antenna (placeholder)" },
-      { "label": "Supply voltage", "value": "3.3 V (placeholder)" },
-      { "label": "Certification", "value": "TBD before sale" }
-    ],
+    "specifications": [],
     "paymentLink": ""
   },
   {
@@ -69,14 +63,12 @@
     "stock": 0,
     "image": "/images/cable-set.svg",
     "imageAlt": "Illustrated placeholder image of a set of electronic prototyping cables",
+    "images": [
+      { "src": "/images/cable-set.svg", "alt": "Illustrated placeholder image of a set of electronic prototyping cables" }
+    ],
     "shortDescription": "A tidy set of leads for bench and breadboard work.",
     "description": "A placeholder cable set for breadboard and bench projects. Set contents and cable lengths are examples and should be updated to match the actual product.",
-    "specifications": [
-      { "label": "Set contents", "value": "Jumper wires (placeholder)" },
-      { "label": "Length", "value": "TBD" },
-      { "label": "Connector type", "value": "TBD" },
-      { "label": "Status", "value": "Placeholder product" }
-    ],
+    "specifications": [],
     "paymentLink": ""
   }
 ]
