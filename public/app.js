@@ -243,7 +243,7 @@ const productPage = (id) => {
       contentSection("What's not included", product.whatsNotIncluded),
       contentSection("Required accessories", product.requiredAccessories)
     ].filter(Boolean).join("") },
-    { id: "software", label: "Software Requirements", content: contentSection("Software requirements", product.softwareRequirements) },
+    { id: "software", label: "Hardware/Software Requirements", content: contentSection("Hardware/Software Requirements", product.softwareRequirements) },
     { id: "reviews", label: "Reviews", content: Array.isArray(product.reviews) && product.reviews.length
       ? renderValue(product.reviews) : "" }
   ].filter((tab) => tab.content);
