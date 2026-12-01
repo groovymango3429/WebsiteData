@@ -1,121 +1,48 @@
 # Yaga Circuits
 
-> **Implementation status:** The backend in `src/worker.js` implements D1-backed products, Stripe Checkout, webhooks, and an Access-protected administrator interface. Much of the older static-only guidance below predates that backend and is not a complete deployment guide. Do not enable checkout until an isolated sandbox, webhook reconciliation, and end-to-end payment testing are complete.
+Cloudflare Worker storefront with D1 catalog, inventory and orders, Stripe Checkout, and Cloudflare Access-protected administration. The existing production Worker is `websitedata`, serving `https://yagacircuits.com`; its D1 binding is `yaga-circuits-db`. The default `wrangler.toml` targets that existing Worker and database. Do not rename either resource or deploy without approval.
 
-The Worker reads `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` as secrets. Administration reads `ACCESS_TEAM_DOMAIN` (team name or full `https://...cloudflareaccess.com` domain), `ACCESS_AUD` (application audience), `PUBLIC_HOSTNAME` (hostname only), and `ADMIN_EMAILS` (comma-separated email addresses). Product Stripe price IDs are stored in D1. Shipping is created as inline Stripe shipping rate data from the D1 `shippingRateCents` setting; this implementation does not read a shipping-rate ID. The checkout setting defaults to disabled. The Worker has a scheduled reservation handler, but this configuration does not define a cron trigger; the handler must be reconciled with Stripe before scheduling it to avoid releasing a paid session's inventory.
+**Status:** Checkout is disabled in production. The Access and Stripe configuration, an isolated sandbox purchase, webhook delivery, deployed routes and full browser testing remain to be verified. Local changes have not been deployed. Never enter credentials in chat, source files or Git.
 
-A lightweight, responsive storefront built with HTML, CSS, vanilla JavaScript, and a centralized JSON product catalog. Cloudflare Workers Static Assets serves the files in `public/`; this site does not collect card details or simulate payments.
+See [SETUP-CHECKLIST.md](SETUP-CHECKLIST.md) for the remaining account-specific actions, approval gates, and verification steps.
 
-## Run locally
+## Local development
 
-Serve `public/` over HTTP so the browser can fetch the catalog:
+Install dependencies with `npm install`, run `npm test` and `npm run check`, and use `npx wrangler dev` for the Worker. The local D1 database is separate from remote D1; initialize it with `npx wrangler d1 migrations apply yaga-circuits-db --local` and import products only into the intended local database. Static assets alone can be served with `python -m http.server 8000 --directory public`, but this does not exercise Worker APIs. On Windows PowerShell with script execution disabled, use `npm.cmd` and `npx.cmd`.
 
-```sh
-python3 -m http.server 8000 --directory public
-```
+The tests include SQLite-backed Worker tests and jsdom interaction tests for the storefront and dashboard. They do not verify mobile layout, Cloudflare Access enforcement, or actual Stripe/network integration; those require a browser and isolated remote sandbox.
 
-Open [http://localhost:8000](http://localhost:8000).
+When D1 is bound, the storefront reads published, non-archived products from `/api/products`; changes in the admin dashboard appear without a Git deployment. `public/products.json` is only the fallback catalog when D1 is absent. Prices are integer cents in D1, while the public API exposes dollar amounts. The dashboard accepts compatibility, package contents and image data in the product editor's JSON field. It can upload JPEG, PNG, WebP or AVIF images only when a separately configured `PRODUCT_IMAGES` R2 binding exists; approved HTTPS image URLs and `/images/` paths can be used without R2.
 
-## Edit the product catalog
+## Access setup
 
-All product data is in [`public/products.json`](public/products.json). The file must contain a valid JSON array. Each product must have a unique, non-empty `id` and `name`; every other property is optional. Add or remove properties and products here without changing `app.js` or `index.html`. The site validates those essential identifiers when it loads and renders no section for an omitted or empty optional field.
+Cloudflare's [Zero Trust dashboard](https://one.dash.cloudflare.com/) > **Access controls > Applications** is where a self-hosted application and policy must be configured. A read-only account query on 2026-12-01 returned no Access applications. Configure destinations covering `yagacircuits.com/admin`, `yagacircuits.com/admin/*`, `yagacircuits.com/api/admin`, and `yagacircuits.com/api/admin/*`, with an Allow policy for the authorized private email. Confirm matching semantics and use one application audience for the protected destinations. Do not protect `/`, `/api/products`, `/api/checkout`, or `/api/webhook`. The App Launcher is not needed. Creating or changing Access policy requires approval.
 
-| Field | Type and purpose |
-| --- | --- |
-| `id` | Required unique URL-safe string used in product URLs and the cart. Keep IDs stable when editing a product. |
-| `name` | Required product name. |
-| `modelNumber`, `sku`, `hardwareRevision` | Optional product identifiers, all strings. |
-| `category` | Optional category string used by shop filters. |
-| `price`, `salePrice` | Optional numbers in major currency units; `salePrice` is shown as the current price when present. |
-| `currency` | Optional ISO 4217 currency code such as `USD`; defaults to USD for display only. |
-| `stockQuantity` | Optional non-negative integer. Omit it rather than guessing; when set to zero the product cannot be added to the cart. |
-| `availability` | Optional truthful status text. Without a quantity or status the storefront says availability is unconfirmed. |
-| `shortDescription`, `fullDescription` | Optional strings. The full description supports separate paragraphs using `\n\n`. |
-| `images` | Optional array of image paths or `{ "src": "/images/product.webp", "alt": "Accurate image description" }` objects. Put files under `public/images/`; omit unknown or unavailable images. |
-| `imageAlt` | Optional fallback alt text for string-based `images` entries or a legacy single `image` path. Prefer an `alt` value on each image object. |
-| `capabilities`, `features` | Optional arrays of strings. |
-| `materialsAndConstruction` | Optional array of strings describing verified materials and construction. |
-| `hardwareSpecifications` | Optional object of specification labels and values. Values may be strings, numbers, arrays, or objects. Mark unverified values with `{ "value": "", "status": "unconfirmed" }`; the product page displays “Unconfirmed.” |
-| `softwareRequirements`, `compatibility` | Optional arrays of strings or objects containing confirmed requirements and compatibility details. |
-| `whatsIncluded`, `whatsNotIncluded`, `requiredAccessories` | Optional arrays describing package contents and required accessories. |
-| `powerRequirements`, `dimensions`, `weight` | Optional values (usually a string or a structured object). Mark unknown specifications unconfirmed or omit them. |
-| `operatingInstructions`, `warrantyInformation`, `supportInformation` | Optional string, list, or structured information. Product-specific support can supplement—but not replace—the Discord support link. |
-| `paymentLink` | Optional public HTTPS hosted-checkout URL for that product. Never put a secret key here. |
-| `featured` | Optional boolean. Set to `true` to feature the product on the home page. |
-| `releaseDate` | Optional date string, preferably `YYYY-MM-DD`, used by the shop's release-date sort. |
-| `reviews` | Optional array of genuine, approved review content. Leave it out when there are no reviews; none are generated by the storefront. |
+In [Workers & Pages](https://dash.cloudflare.com/) > the intended Worker > **Settings > Variables and Secrets**, configure these runtime bindings (dashboard changes require deployment). Configure Access on `websitedata` when approved; put the sandbox Stripe credentials on `websitedata-sandbox`, not the production Worker:
 
-Example optional fields:
+| Name | Value format | Sensitive |
+| --- | --- | --- |
+| `ACCESS_TEAM_DOMAIN` | `silent-leaf-d968.cloudflareaccess.com` | No |
+| `ACCESS_AUD` | Audience tag of the actual Access application | Treat as private configuration |
+| `PUBLIC_HOSTNAME` | `yagacircuits.com` (hostname only) | No |
+| `ADMIN_EMAILS` | Authorized private email, or comma-separated authorized emails | Yes; use a secret |
+| `STRIPE_SECRET_KEY` | Stripe sandbox secret key beginning `sk_test_` | Yes; use a secret |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret for the matching sandbox endpoint, beginning `whsec_` | Yes; use a secret |
 
-```json
-{
-  "id": "sample-device",
-  "name": "Sample Device",
-  "hardwareSpecifications": {
-    "Power requirements": { "value": "", "status": "unconfirmed" },
-    "Weight": "Add a verified value here"
-  },
-  "features": ["Add only verified features here"]
-}
-```
+The local configuration uses `keep_vars = true` to retain dashboard-managed non-secret variables during Wrangler deployment. Verify all bindings and secret names on the deployed version after any approved deployment; do not display their values. The Worker checks the Access JWT signature, issuer, audience, expiry, and allowed email. The protected Diagnostics page reports presence only, not validity.
 
-Do not add unverified performance, stock, compatibility, certification, or package-content claims. Do not publish component part numbers, circuit details, supplier information, manufacturing costs, or proprietary source code. The current Yaga Pulse image is clearly marked as an illustrative placeholder; replace it with an accurate image before sales.
+## Stripe and inventory
 
-## Images and optional page sections
+Use [Stripe's sandbox dashboard](https://dashboard.stripe.com/test/dashboard): **Developers > API keys** provides the sandbox secret key. Under **Developers > Webhooks** (or **Developers > Event destinations**, depending on dashboard navigation), create a sandbox endpoint at `https://<sandbox-hostname>/api/webhook` and obtain its signing secret from that endpoint. Subscribe to `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, and `charge.refunded`. Creating the endpoint is a remote change and requires approval. Do not point sandbox test traffic at the production database.
 
-Use optimized images in `public/images/` and reference them with paths beginning `/images/`. Descriptive alt text belongs beside each image in `images`. Empty arrays, missing images, empty technical fields, and omitted catalog fields are safe: product pages hide empty information tabs and sections. Reviews appear only when actual review data is supplied.
+Create a sandbox one-time USD price of $65.00 for Yaga Pulse in **Product catalog**, and enter its `price_...` ID on the sandbox product in the dashboard. Checkout verifies the Stripe price against the D1 product price; shipping is created inline from `shippingRateCents` (default 599, US only), so no shipping-rate ID is needed. Enable `checkoutEnabled` only in the isolated sandbox after the endpoint, credentials, access and reconciliation are verified. `ENABLE_LIVE_PAYMENTS` must remain unset until a separately approved live launch.
 
-## Hosted checkout and secure cart payments
+Reservations are transactional. Webhooks and the scheduled handler retrieve Stripe session state before releasing stock; paid sessions convert reservations, expired unpaid sessions release them, and uncertain states remain reserved. The current configuration deliberately has no cron trigger pending further validation. If session creation is ambiguous and no session ID was recorded, a verified completed webhook can reconnect the session; otherwise stock remains reserved and requires investigation. Refunds do not restock automatically.
 
-Checkout is disabled until a valid HTTPS URL is set in a product's `paymentLink`. No payment processor secrets belong in frontend code, `products.json`, Git history, or a public repository.
+## Sandbox and deployment
 
-### Product-specific hosted payment links
+`wrangler.sandbox.toml.example` is a template for a separate `websitedata-sandbox` Worker and `yaga-circuits-sandbox-db`; it creates nothing. After approval, create separate free-tier resources, copy the template to ignored `wrangler.sandbox.toml`, fill in the new sandbox D1 ID, initialize its schema and seed its own catalog. Always pass `--config wrangler.sandbox.toml` to sandbox Wrangler commands and configure separate Access, Stripe sandbox keys, price IDs and webhook secret. Never copy production records, database IDs or credentials into sandbox. A sandbox hostname and Access application must be configured before testing administration there.
 
-1. Create a product and hosted Payment Link in the payment provider's dashboard. Configure the product's actual price, currency, shipping, tax, inventory behavior, and post-payment redirect with the provider.
-2. Test the link in the provider's test mode and make sure it represents the intended product and order.
-3. Add the provider's public HTTPS checkout URL to that product's `paymentLink` value in `public/products.json`. The product page displays **Buy now securely** only for a valid HTTPS URL; otherwise it clearly says checkout is unavailable.
-4. Repeat for each product and recheck catalog data and links before publishing. A product Payment Link is independent of the contents of the browser cart.
+Before any production deployment, inspect the current Worker version, custom domains, routes, D1 binding and variable/secret names; run the tests and `npx wrangler deploy --dry-run`; obtain approval for the concrete branch and deployment. On 2026-12-01, both `yagacircuits.com` and `www.yagacircuits.com` were custom domains of `websitedata`; both are declared in the production configuration. Verify the deployed Worker remains `websitedata` with those custom domains and the existing database. Push, PR creation, production deployment, remote database writes, account security changes and remote resource creation require approval.
 
-### Secure multi-product cart checkout with a Cloudflare Worker
-
-The static cart intentionally has no active checkout. A secure implementation needs a Worker endpoint (and an order/inventory store such as Cloudflare D1 or another trusted database):
-
-1. The browser sends only product IDs and requested quantities to a same-origin Worker endpoint. Never accept a client-supplied unit price, total, currency, discount, stock count, or payment status as authoritative.
-2. The Worker loads current product/price/availability data from a trusted server-side catalog or database, validates each ID and positive integer quantity, checks inventory and allowed limits, and calculates totals from server-controlled prices. Do not trust `products.json` values sent back by the browser to calculate an order.
-3. The Worker creates a hosted checkout session using the provider's server SDK/API and the verified line items. Keep the provider secret in a Worker secret, for example:
-
-   ```sh
-   npx wrangler secret put STRIPE_SECRET_KEY
-   npx wrangler secret put STRIPE_WEBHOOK_SECRET
-   ```
-
-   Enter the secret only at the secure prompt. Do not use a `vars` entry for secrets or commit a `.dev.vars` file. Configure separate test and live credentials, and do not enable live checkout until test flows and policies are complete.
-4. Configure a provider webhook endpoint on the Worker. Read the unmodified request body, verify the provider's signature using its official library and the `STRIPE_WEBHOOK_SECRET` Worker secret, reject invalid signatures, and process only expected event types and successful payment states. Never fulfill an order based only on the browser redirect or checkout return page.
-5. Make webhook processing idempotent using the provider event/session ID and a unique order ID. Persist the verified order, customer/order references needed for fulfillment, line items, amounts, currency, payment state, and timestamps in a protected database. Avoid storing payment-card data.
-6. Reserve inventory during checkout if appropriate, then adjust stock only from verified order events. Release expired/failed reservations, handle refunds/cancellations, and reconcile provider orders against inventory. Add appropriate access controls, retention limits, logging without secrets, rate limits, and error handling.
-7. Test successful, cancelled, failed, duplicate-webhook, invalid-signature, stale-price, unavailable-item, and oversold-quantity cases in test mode. Verify order records and inventory changes before switching to live payments.
-
-Cloudflare Worker secrets are configured per Worker environment with Wrangler or the Cloudflare dashboard. Use the same Worker deployment and existing static-asset binding; do not change the frontend to call a third-party secret-bearing endpoint.
-
-## Support and policies
-
-Discord is the customer-support channel: [Yaga Circuits Discord](https://discord.gg/Nfr3SYRqF). There are no displayed email addresses, mail links, or email contact forms. The **Support** navigation link opens Discord; the `#/support` page also provides the invitation.
-
-Shipping, returns, and warranty copy is intentionally marked as unconfirmed in the editable Shipping & Returns page in `public/app.js`; replace it with accurate, reviewed terms before accepting orders. Product-specific warranty details can be edited in `warrantyInformation` in `products.json`. Privacy and Terms placeholder pages have been removed; publish accurate, reviewed policies before enabling live sales.
-
-## Deploy to Cloudflare Workers
-
-The existing [`wrangler.toml`](wrangler.toml) serves static files from `./public`. Keep the Cloudflare GitHub integration or deploy from this directory with Wrangler:
-
-```sh
-npx wrangler deploy
-```
-
-The catalog is fetched from `/products.json` with browser caching disabled so a changed catalog is picked up promptly. Cloudflare serves that path from the existing static asset directory. No payment keys or payment-processing code are required for the static storefront.
-
-## Before launch
-
-- Replace the illustrative product image and verify every catalog statement, price, stock quantity, and payment URL.
-- Replace draft shipping, returns, and warranty information and publish accurate privacy/terms policies.
-- Test product routes, images, catalog tabs, mobile layouts, cart behavior, and checkout in payment-provider test mode.
-- Verify webhook signatures, order tracking, inventory handling, and failure cases before accepting real payments.
+The authenticated Wrangler token could list the Worker but the Workers Builds configuration and triggers APIs returned HTTP 403. In the Cloudflare dashboard, inspect **Workers & Pages > websitedata > Settings > Builds** with an account that can view Builds: confirm the GitHub repository, production branch, root directory, build command and deploy command before approving a push or deployment. A token with Workers CI read permission is another way to inspect this configuration; do not grant or change permissions without approval.

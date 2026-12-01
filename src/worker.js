@@ -124,6 +124,7 @@ async function createCheckout(request, env) {
   if (checkoutRateLimited(request)) return error("Too many checkout attempts. Please wait and try again.", 429);
   if (!env.DB) return error("Checkout is not configured: the store database is unavailable.", 503);
   if (!env.STRIPE_SECRET_KEY) return error("Checkout is not configured: payment credentials are unavailable.", 503);
+  if (!env.STRIPE_WEBHOOK_SECRET) return error("Checkout is not configured: payment notifications are unavailable.", 503);
   if (!env.STRIPE_SECRET_KEY.startsWith("sk_test_") && env.ENABLE_LIVE_PAYMENTS !== "true") {
     return error("Live payments are disabled until the store launch checks are complete.", 503);
   }
@@ -185,7 +186,9 @@ async function createCheckout(request, env) {
   const subtotalCents = orderItems.reduce((sum, product) => sum + product.unitPrice * product.quantity, 0);
   const shippingCents = await setting(env, "shippingRateCents", 599);
   if (!Number.isSafeInteger(shippingCents) || shippingCents < 0) return error("Shipping configuration is invalid.", 503);
-  const expiry = new Date(Date.now() + 30 * 60_000).toISOString();
+  // Stripe requires an expiry at least 30 minutes in the future; allow for request latency.
+  const expiresAt = Math.floor(Date.now() / 1000) + 31 * 60;
+  const expiry = new Date(expiresAt * 1000).toISOString();
   const statements = [
     env.DB.prepare(`INSERT INTO orders(id,order_number,idempotency_key,currency,subtotal_cents,shipping_cents,total_cents)
       VALUES(?,?,?,'USD',?,?,?)`).bind(orderId, orderNumber, dbIdempotencyKey, subtotalCents, shippingCents, subtotalCents + shippingCents)
@@ -230,20 +233,16 @@ async function createCheckout(request, env) {
       cancel_url: `${origin}/#/cart`,
       client_reference_id: orderId,
       metadata: { order_id: orderId, order_number: orderNumber },
-      expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+      expires_at: expiresAt,
       allow_promotion_codes: false
     }, { idempotencyKey: `checkout-${orderId}` });
-    await env.DB.prepare("UPDATE orders SET stripe_session_id=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?")
-      .bind(session.id, orderId).run();
+    const saved = await env.DB.prepare("UPDATE orders SET stripe_session_id=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND (stripe_session_id IS NULL OR stripe_session_id=?)")
+      .bind(session.id, orderId, session.id).run();
+    if (!saved.meta?.changes) throw new Error("Checkout session association failed");
     return json({ url: session.url }, 200, noCache);
   } catch (e) {
-    const release = [env.DB.prepare(`UPDATE inventory SET reserved_quantity=reserved_quantity-(
-      SELECT quantity FROM inventory_reservations WHERE order_id=? AND product_id=inventory.product_id AND status='reserved'
-      ),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE product_id IN
-      (SELECT product_id FROM inventory_reservations WHERE order_id=? AND status='reserved')`).bind(orderId, orderId),
-      env.DB.prepare("UPDATE inventory_reservations SET status='released' WHERE order_id=? AND status='reserved'").bind(orderId),
-      env.DB.prepare("UPDATE orders SET payment_status='failed',fulfillment_status='cancelled',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").bind(orderId)];
-    await env.DB.batch(release);
+    // A timeout or a database error can occur after Stripe created the session.
+    // Retain stock until the session can be identified and reconciled safely.
     return error("Secure checkout could not be started. Please try again later.", 502);
   }
 }
@@ -265,26 +264,49 @@ async function handleWebhook(request, env) {
   } catch {
     return error("Invalid webhook signature.", 400);
   }
+  return processStripeEvent(event, env, stripe);
+}
+
+async function processStripeEvent(event, env, stripe) {
   if (await env.DB.prepare("SELECT event_id FROM processed_stripe_events WHERE event_id=?").bind(event.id).first()) {
     return json({ received: true, duplicate: true });
   }
 
-  const object = event.data.object;
+  let object = event.data.object;
+  if (["checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.async_payment_failed", "checkout.session.expired"].includes(event.type)) {
+    try {
+      // Event delivery can lag behind payment state. Always retrieve the session
+      // before deciding whether its reservation can be released.
+      object = await stripe.checkout.sessions.retrieve(object.id, { expand: ["payment_intent"] });
+    } catch {
+      return error("Payment state is temporarily unavailable; retry the webhook.", 503);
+    }
+  }
   const orderId = object.metadata?.order_id || object.client_reference_id;
   const statements = [env.DB.prepare("INSERT INTO processed_stripe_events(event_id,event_type) VALUES(?,?)").bind(event.id, event.type)];
-  const releaseReservations = (targetOrderId, paymentStatus) => [
+  const releaseReservations = (targetOrderId, paymentStatus, sessionId) => [
     env.DB.prepare(`UPDATE inventory SET reserved_quantity=reserved_quantity-(
       SELECT quantity FROM inventory_reservations WHERE order_id=? AND product_id=inventory.product_id AND status='reserved'
       ),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE product_id IN
-      (SELECT product_id FROM inventory_reservations WHERE order_id=? AND status='reserved')`).bind(targetOrderId, targetOrderId),
-    env.DB.prepare("UPDATE inventory_reservations SET status='released' WHERE order_id=? AND status='reserved'").bind(targetOrderId),
-    env.DB.prepare("UPDATE orders SET payment_status=?,fulfillment_status=CASE WHEN ?='failed' THEN 'cancelled' ELSE fulfillment_status END,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND payment_status='pending'")
-      .bind(paymentStatus, paymentStatus, targetOrderId)
+      (SELECT product_id FROM inventory_reservations WHERE order_id=? AND status='reserved')
+      AND EXISTS (SELECT 1 FROM orders WHERE id=? AND payment_status='pending' AND stripe_session_id=?)`).bind(targetOrderId, targetOrderId, targetOrderId, sessionId),
+    env.DB.prepare("UPDATE inventory_reservations SET status='released' WHERE order_id=? AND status='reserved' AND EXISTS (SELECT 1 FROM orders WHERE id=? AND payment_status='pending' AND stripe_session_id=?)").bind(targetOrderId, targetOrderId, sessionId),
+    env.DB.prepare("UPDATE orders SET payment_status=?,fulfillment_status=CASE WHEN ?='failed' THEN 'cancelled' ELSE fulfillment_status END,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND payment_status='pending' AND stripe_session_id=?")
+      .bind(paymentStatus, paymentStatus, targetOrderId, sessionId)
   ];
 
-  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
+  if (["checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.async_payment_failed", "checkout.session.expired"].includes(event.type)) {
+    if (!orderId || !object.id) return error("Payment requires order reconciliation.", 409);
+    const order = await env.DB.prepare("SELECT subtotal_cents,shipping_cents,stripe_session_id,payment_status FROM orders WHERE id=?").bind(orderId).first();
+    if (!order || (order.stripe_session_id && order.stripe_session_id !== object.id)
+      || (object.client_reference_id && object.client_reference_id !== orderId)) {
+      return error("Payment requires order reconciliation.", 409);
+    }
+    statements.push(env.DB.prepare(`UPDATE orders SET stripe_session_id=?
+      WHERE id=? AND payment_status='pending' AND (stripe_session_id IS NULL OR stripe_session_id=?)`).bind(object.id, orderId, object.id));
     if (object.payment_status === "paid" && orderId) {
-      const order = await env.DB.prepare("SELECT subtotal_cents,shipping_cents FROM orders WHERE id=?").bind(orderId).first();
+      if (order.payment_status === "failed") return error("Payment requires order reconciliation.", 409);
+      const shippingDetails = object.collected_information?.shipping_details || object.shipping_details;
       const subtotal = object.amount_subtotal;
       const total = object.amount_total;
       const tax = object.total_details?.amount_tax || 0;
@@ -299,24 +321,37 @@ async function handleWebhook(request, env) {
         ),reserved_quantity=reserved_quantity-(
         SELECT quantity FROM inventory_reservations WHERE order_id=? AND product_id=inventory.product_id AND status='reserved'
         ),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE product_id IN
-        (SELECT product_id FROM inventory_reservations WHERE order_id=? AND status='reserved')`).bind(orderId, orderId, orderId));
-      statements.push(env.DB.prepare("UPDATE inventory_reservations SET status='converted' WHERE order_id=? AND status='reserved'").bind(orderId));
+        (SELECT product_id FROM inventory_reservations WHERE order_id=? AND status='reserved')
+        AND EXISTS (SELECT 1 FROM orders WHERE id=? AND payment_status='pending' AND stripe_session_id=?)`).bind(orderId, orderId, orderId, orderId, object.id));
+      statements.push(env.DB.prepare("UPDATE inventory_reservations SET status='converted' WHERE order_id=? AND status='reserved' AND EXISTS (SELECT 1 FROM orders WHERE id=? AND payment_status='pending' AND stripe_session_id=?)").bind(orderId, orderId, object.id));
       statements.push(env.DB.prepare(`UPDATE orders SET payment_status='paid',subtotal_cents=?,shipping_cents=?,tax_cents=?,total_cents=?,
-        paid_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),stripe_payment_intent_id=?,customer_email=?,customer_name=?,
-        shipping_address_json=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND payment_status='pending'`).bind(
-        subtotal, shipping, tax, total,
-        typeof object.payment_intent === "string" ? object.payment_intent : null,
-        object.customer_details?.email || null, object.customer_details?.name || null,
-        object.shipping_details?.address ? JSON.stringify(object.shipping_details.address) : null, orderId));
+        paid_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),stripe_session_id=?,stripe_payment_intent_id=?,customer_email=?,customer_name=?,
+        shipping_address_json=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND payment_status='pending' AND stripe_session_id=?`).bind(
+        subtotal, shipping, tax, total, object.id,
+        typeof object.payment_intent === "string" ? object.payment_intent : object.payment_intent?.id || null,
+        object.customer_details?.email || null, shippingDetails?.name || object.customer_details?.name || null,
+        shippingDetails?.address ? JSON.stringify(shippingDetails.address) : null, orderId, object.id));
+    } else if (object.payment_status === "unpaid" && (object.status === "expired"
+      || (event.type === "checkout.session.async_payment_failed" && object.payment_intent?.status === "canceled"))) {
+      statements.push(...releaseReservations(orderId, "failed", object.id));
+    } else if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
+      // Keep the event retryable if Stripe has not reached a terminal state.
+      return error("Payment state is not terminal; retry the webhook.", 503);
     }
-  } else if (event.type === "checkout.session.async_payment_failed" || event.type === "checkout.session.expired") {
-    if (orderId) statements.push(...releaseReservations(orderId, event.type.endsWith("expired") ? "failed" : "failed"));
   } else if (event.type === "charge.refunded") {
     const paymentIntent = typeof object.payment_intent === "string" ? object.payment_intent : null;
-    if (paymentIntent) statements.push(env.DB.prepare(`UPDATE orders SET refunded_amount_cents=?,payment_status=CASE
-      WHEN ? >= total_cents THEN 'refunded' ELSE 'partially_refunded' END,
-      updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE stripe_payment_intent_id=?`)
-      .bind(Math.max(0, object.amount_refunded || 0), Math.max(0, object.amount_refunded || 0), paymentIntent));
+    if (paymentIntent) {
+      const order = await env.DB.prepare("SELECT id,total_cents,payment_status FROM orders WHERE stripe_payment_intent_id=?").bind(paymentIntent).first();
+      if (!order || !["paid", "partially_refunded", "refunded"].includes(order.payment_status)) {
+        return error("Refund is awaiting payment reconciliation; retry the webhook.", 503);
+      }
+      const refunded = object.amount_refunded;
+      if (!Number.isSafeInteger(refunded) || refunded < 0 || refunded > order.total_cents) return error("Refund requires order reconciliation.", 409);
+      statements.push(env.DB.prepare(`UPDATE orders SET refunded_amount_cents=MAX(refunded_amount_cents,?),payment_status=CASE
+        WHEN MAX(refunded_amount_cents,?) >= total_cents THEN 'refunded' ELSE 'partially_refunded' END,
+        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE stripe_payment_intent_id=?`)
+        .bind(refunded, refunded, paymentIntent));
+    }
   }
   try { await env.DB.batch(statements); }
   catch (e) {
@@ -380,13 +415,16 @@ function validAdminOrigin(request) {
   try { return new URL(origin).origin === new URL(request.url).origin; } catch { return false; }
 }
 
+function auditStatement(env, email, action, entityType, entityId, details = {}) {
+  return env.DB.prepare("INSERT INTO admin_audit_logs(id,admin_email,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)")
+    .bind(id(), email, action, entityType, entityId || null, JSON.stringify(details));
+}
 async function audit(env, email, action, entityType, entityId, details = {}) {
-  await env.DB.prepare("INSERT INTO admin_audit_logs(id,admin_email,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)")
-    .bind(id(), email, action, entityType, entityId || null, JSON.stringify(details)).run();
+  await auditStatement(env, email, action, entityType, entityId, details).run();
 }
 
 const PRODUCT_COLUMNS = {
-  model: "model", modelNumber: "model", sku: "sku", hardwareRevision: "hardware_revision",
+  model: "model", modelNumber: "model", sku: "sku", hardwareRevision: "hardware_revision", hardware_revision: "hardware_revision",
   category: "category", price_cents: "price_cents", sale_price_cents: "sale_price_cents",
   currency: "currency", availability: "availability", short_description: "short_description",
   shortDescription: "short_description", full_description: "full_description", fullDescription: "full_description",
@@ -419,7 +457,10 @@ function normalizeProductInput(data) {
     let value = data[key];
     if (JSON_PRODUCT_COLUMNS.has(column)) value = value == null ? null : JSON.stringify(value);
     if (BOOLEAN_PRODUCT_COLUMNS.has(column)) value = value ? 1 : 0;
-    if (key === "currency" && value !== "USD") throw new TypeError("Only USD products are currently supported.");
+    if (key === "currency") {
+      value ||= "USD";
+      if (value !== "USD") throw new TypeError("Only USD products are currently supported.");
+    }
     if (["price_cents", "sale_price_cents"].includes(key) && value != null && !Number.isSafeInteger(value)) throw new TypeError("Prices must be integer cents.");
     if (value !== undefined) input[column] = value;
   }
@@ -429,6 +470,7 @@ function normalizeProductInput(data) {
     if (data.images.some(image => !image || typeof image.src !== "string" || image.src.length > 2000
       || !(image.src.startsWith("https://") && (() => { try { const u = new URL(image.src); return !u.username && !u.password; } catch { return false; } })())
         && !(image.src.startsWith("/images/") && !image.src.includes("..") && !/[?#]/.test(image.src))
+        && !/^\/api\/images\/[a-f0-9-]+\.(?:jpg|png|webp|avif)$/i.test(image.src)
       || image.alt != null && (typeof image.alt !== "string" || image.alt.length > 500))) {
       throw new TypeError("Images must use approved HTTPS URLs or local /images paths with safe alt text.");
     }
@@ -475,6 +517,25 @@ async function adminApi(request, env, path, identity) {
   const method = request.method;
   if (method !== "GET" && !validAdminOrigin(request)) return error("Invalid request origin.", 403, noCache);
   if (path === "/identity" && method === "GET") return json({ email: identity.email }, 200, noCache);
+  if (path === "/diagnostics" && method === "GET") {
+    const missingPrices = await env.DB.prepare("SELECT COUNT(*) AS count FROM products WHERE published=1 AND archived=0 AND (stripe_price_id IS NULL OR stripe_price_id='')").first();
+    const reservations = await env.DB.prepare(`SELECT COUNT(DISTINCT CASE WHEN o.stripe_session_id IS NULL THEN o.id END) missing_session,
+      COUNT(DISTINCT CASE WHEN r.expires_at<=? THEN o.id END) past_expiry
+      FROM orders o JOIN inventory_reservations r ON r.order_id=o.id
+      WHERE o.payment_status='pending' AND r.status='reserved'`).bind(new Date().toISOString()).first();
+    return json({ checks: {
+      database: true, assets: Boolean(env.ASSETS), imageStorage: Boolean(env.PRODUCT_IMAGES),
+      stripeSecret: Boolean(env.STRIPE_SECRET_KEY), stripeWebhookSecret: Boolean(env.STRIPE_WEBHOOK_SECRET),
+      accessTeamDomain: Boolean(env.ACCESS_TEAM_DOMAIN), accessAudience: Boolean(env.ACCESS_AUD),
+      publicHostname: Boolean(env.PUBLIC_HOSTNAME), adminEmails: Boolean(env.ADMIN_EMAILS),
+      publishedProductsHavePriceIds: missingPrices.count === 0,
+      checkoutEnabled: Boolean(await setting(env, "checkoutEnabled", false))
+    }, reservationWarnings: { missingSessionOrders: reservations.missing_session, pastExpiryOrders: reservations.past_expiry } }, 200, noCache);
+  }
+  if (path === "/audit" && method === "GET") {
+    const rows = await env.DB.prepare("SELECT admin_email,action,entity_type,entity_id,created_at FROM admin_audit_logs ORDER BY created_at DESC LIMIT 200").all();
+    return json({ logs: rows.results }, 200, noCache);
+  }
   if (path === "/overview" && method === "GET") {
     const from = new URL(request.url).searchParams.get("from");
     const to = new URL(request.url).searchParams.get("to");
@@ -487,8 +548,9 @@ async function adminApi(request, env, path, identity) {
       SUM(CASE WHEN fulfillment_status='shipped' THEN 1 ELSE 0 END) shipped,
       SUM(CASE WHEN payment_status='refunded' THEN 1 ELSE 0 END) refunded
       FROM orders WHERE 1=1${dateFilter}`).bind(...binds).first();
+    const unitsDateFilter = `${from ? " AND o.created_at>=?" : ""}${to ? " AND o.created_at<=?" : ""}`;
     const units = await env.DB.prepare(`SELECT COALESCE(SUM(oi.quantity),0) units FROM order_items oi JOIN orders o ON o.id=oi.order_id
-      WHERE o.payment_status IN ('paid','partially_refunded','refunded')${dateFilter}`).bind(...binds).first();
+      WHERE o.payment_status IN ('paid','partially_refunded','refunded')${unitsDateFilter}`).bind(...binds).first();
     const inventory = await env.DB.prepare(`SELECT COALESCE(SUM(on_hand_quantity-reserved_quantity),0) available,
       COALESCE(SUM(reserved_quantity),0) reserved,SUM(CASE WHEN on_hand_quantity-reserved_quantity<=low_stock_threshold THEN 1 ELSE 0 END) low
       FROM inventory`).first();
@@ -516,10 +578,10 @@ async function adminApi(request, env, path, identity) {
     try {
       await env.DB.batch([productWrite(env, data, true),
         env.DB.prepare("INSERT INTO inventory(product_id,on_hand_quantity,low_stock_threshold) VALUES(?,?,?)")
-          .bind(data.id, stock, threshold)]);
+          .bind(data.id, stock, threshold),
+        ...productImageStatements(env, data.id, data.images || []),
+        auditStatement(env, identity.email, "product.create", "product", data.id)]);
     } catch (e) { if (String(e).includes("UNIQUE")) return error("A product with this ID or SKU already exists.", 409, noCache); throw e; }
-    await saveProductImages(env, data.id, data.images || []);
-    await audit(env, identity.email, "product.create", "product", data.id);
     return json({ id: data.id }, 201, noCache);
   }
   const productMatch = path.match(/^\/products\/([A-Za-z0-9_-]+)$/);
@@ -527,10 +589,11 @@ async function adminApi(request, env, path, identity) {
     let data;
     try { data = normalizeProductInput({ ...(await requestJson(request)), id: productMatch[1] }); }
     catch (e) { return error(e.message, e instanceof RangeError ? 413 : 400, noCache); }
-    try { await productWrite(env, data, false).run(); }
+    if (!await env.DB.prepare("SELECT id FROM products WHERE id=?").bind(productMatch[1]).first()) return error("Product not found.", 404, noCache);
+    try { await env.DB.batch([productWrite(env, data, false),
+      ...(Object.hasOwn(data, "images") ? productImageStatements(env, productMatch[1], data.images) : []),
+      auditStatement(env, identity.email, "product.update", "product", productMatch[1])]); }
     catch (e) { if (String(e).includes("UNIQUE")) return error("A product with this SKU already exists.", 409, noCache); throw e; }
-    await saveProductImages(env, productMatch[1], data.images || []);
-    await audit(env, identity.email, "product.update", "product", productMatch[1]);
     return json({ updated: true }, 200, noCache);
   }
   if (productMatch && method === "DELETE") {
@@ -579,8 +642,9 @@ async function adminApi(request, env, path, identity) {
     return json({ history: rows.results.map(row => ({ ...row, details: parseJson(row.details_json, {}) })) }, 200, noCache);
   }
   if (path === "/reservations" && method === "GET") {
-    const rows = await env.DB.prepare(`SELECT r.id,r.order_id,r.product_id,p.name AS product_name,r.quantity,r.status,r.expires_at
-      FROM inventory_reservations r JOIN products p ON p.id=r.product_id
+    const rows = await env.DB.prepare(`SELECT r.id,r.order_id,o.order_number,(o.stripe_session_id IS NOT NULL) AS has_session,
+      r.product_id,p.name AS product_name,r.quantity,r.status,r.expires_at
+      FROM inventory_reservations r JOIN products p ON p.id=r.product_id JOIN orders o ON o.id=r.order_id
       WHERE r.status='reserved' ORDER BY r.expires_at LIMIT 500`).all();
     return json({ reservations: rows.results }, 200, noCache);
   }
@@ -652,13 +716,11 @@ async function adminApi(request, env, path, identity) {
   return error("Administrative endpoint not found.", 404, noCache);
 }
 
-async function saveProductImages(env, productId, images) {
-  if (!Array.isArray(images)) return;
-  const valid = images.slice(0, 20);
-  await env.DB.prepare("DELETE FROM product_images WHERE product_id=?").bind(productId).run();
-  if (valid.length) await env.DB.batch(valid.map((image,index) => env.DB.prepare(
-    "INSERT INTO product_images(id,product_id,url,alt_text,position) VALUES(?,?,?,?,?)")
-    .bind(id(),productId,image.src,typeof image.alt==="string"?image.alt.slice(0,500):"",index)));
+function productImageStatements(env, productId, images) {
+  return [env.DB.prepare("DELETE FROM product_images WHERE product_id=?").bind(productId),
+    ...images.map((image,index) => env.DB.prepare(
+      "INSERT INTO product_images(id,product_id,url,alt_text,position) VALUES(?,?,?,?,?)")
+      .bind(id(),productId,image.src,typeof image.alt==="string"?image.alt.slice(0,500):"",index))];
 }
 
 async function uploadProductImage(request, env, identity) {
@@ -672,11 +734,19 @@ async function uploadProductImage(request, env, identity) {
   const bytes = await request.arrayBuffer();
   if (bytes.byteLength > IMAGE_MAX_BYTES) return error("Image size must be under 5 MB.", 413, noCache);
   const data = new Uint8Array(bytes);
+  const boxSize = data.length >= 4 ? new DataView(bytes).getUint32(0) : 0;
+  const avifBrands = [];
+  if (boxSize >= 16 && boxSize <= data.length) {
+    avifBrands.push(String.fromCharCode(...data.slice(8, 12)));
+    for (let offset = 16; offset + 4 <= Math.min(boxSize, 256); offset += 4) {
+      avifBrands.push(String.fromCharCode(...data.slice(offset, offset + 4)));
+    }
+  }
   const signatures = {
     "image/jpeg": data[0]===0xff&&data[1]===0xd8&&data[2]===0xff,
-    "image/png": data[0]===0x89&&data[1]===0x50&&data[2]===0x4e&&data[3]===0x47,
+    "image/png": [0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a].every((value,index) => data[index] === value),
     "image/webp": String.fromCharCode(...data.slice(0,4))==="RIFF"&&String.fromCharCode(...data.slice(8,12))==="WEBP",
-    "image/avif": String.fromCharCode(...data.slice(4,8))==="ftyp"
+    "image/avif": String.fromCharCode(...data.slice(4,8))==="ftyp" && avifBrands.some(brand => brand === "avif" || brand === "avis")
   };
   if (!signatures[type]) return error("Image content does not match its declared type.", 415, noCache);
   const key = `${crypto.randomUUID()}.${ext}`;
@@ -744,18 +814,22 @@ export default {
     }
   },
   async scheduled(_controller, env) {
-    if (!env.DB) return;
-    const expired = await env.DB.prepare("SELECT DISTINCT order_id FROM inventory_reservations WHERE status='reserved' AND expires_at<=?")
-      .bind(new Date().toISOString()).all();
-    for (const row of expired.results) {
-      await env.DB.batch([
-        env.DB.prepare(`UPDATE inventory SET reserved_quantity=reserved_quantity-(
-          SELECT quantity FROM inventory_reservations WHERE order_id=? AND product_id=inventory.product_id AND status='reserved'
-          ),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE product_id IN
-          (SELECT product_id FROM inventory_reservations WHERE order_id=? AND status='reserved')`).bind(row.order_id,row.order_id),
-        env.DB.prepare("UPDATE inventory_reservations SET status='released' WHERE order_id=? AND status='reserved'").bind(row.order_id),
-        env.DB.prepare("UPDATE orders SET payment_status='failed',fulfillment_status='cancelled' WHERE id=? AND payment_status='pending'").bind(row.order_id)
-      ]);
+    if (!env.DB || !env.STRIPE_SECRET_KEY) return;
+    const stripe = new Stripe(env.STRIPE_SECRET_KEY, { httpClient: Stripe.createFetchHttpClient() });
+    const rows = await env.DB.prepare(`SELECT DISTINCT o.id,o.stripe_session_id FROM orders o
+      JOIN inventory_reservations r ON r.order_id=o.id
+      WHERE o.payment_status='pending' AND o.stripe_session_id IS NOT NULL
+      AND r.status='reserved' AND r.expires_at<=?`).bind(new Date().toISOString()).all();
+    for (const row of rows.results) {
+      try {
+        // Reuse the webhook state transition, including its fresh Stripe lookup.
+        // A synthetic unique event keeps transient or nonterminal cases retryable.
+        const result = await processStripeEvent({ id: `reconcile-${id()}`, type: "checkout.session.expired",
+          data: { object: { id: row.stripe_session_id } } }, env, stripe);
+        if (!result.ok) console.error("Reservation reconciliation deferred", { orderId: row.id, status: result.status });
+      } catch {
+        console.error("Reservation reconciliation failed", { orderId: row.id });
+      }
     }
   }
 };
