@@ -1,8 +1,7 @@
 name = "yaga-circuits"
 main = "src/worker.js"
 compatibility_date = "2026-12-01"
-workers_dev = false
-preview_urls = false
+workers_dev = true
 
 [assets]
 directory = "./public"
@@ -10,14 +9,14 @@ binding = "ASSETS"
 not_found_handling = "404-page"
 run_worker_first = ["/api/*", "/admin", "/admin/*"]
 
-# D1 database
+#Create yaga-circuits-db, then add its real identifier here. A placeholder
+#database_id prevents the initial Worker deployment from succeeding.
 [[d1_databases]]
 binding = "DB"
 database_name = "yaga-circuits-db"
 database_id = "1fbd5b0a-40a6-43d8-98a3-6193175622dd"
-migrations_dir = "migrations"
 
-# Optional R2 product image storage
+# Optional image storage. The storefront and admin remain usable without R2.
 # [[r2_buckets]]
 # binding = "PRODUCT_IMAGES"
 # bucket_name = "yaga-circuits-images"
