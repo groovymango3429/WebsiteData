@@ -1,5 +1,5 @@
 const CART_KEY = "yaga-circuits-cart";
-const DISCORD_URL = "https://discord.gg/Nfr3SYRqF";
+let DISCORD_URL = "https://discord.gg/Nfr3SYRqF";
 const CHECKOUT_ENDPOINT = "/api/checkout";
 
 const app = document.querySelector("#app");
@@ -159,7 +159,7 @@ const productCard = (product) => {
 
 const discordBlock = (heading = "Need a hand?") => `<section class="support-callout">
   <div><h2>${escapeHTML(heading)}</h2><p>Get product help and connect with the Yaga Circuits community.</p></div>
-  <a class="button button-primary" href="${DISCORD_URL}" target="_blank" rel="noopener noreferrer">Visit our Discord</a>
+  <a class="button button-primary" href="${escapeHTML(DISCORD_URL)}" target="_blank" rel="noopener noreferrer">Visit our Discord</a>
 </section>`;
 
 const homePage = () => {
@@ -307,13 +307,38 @@ const cartPage = () => {
 };
 
 const pageHeading = (title, intro = "") => `<section class="page-heading"><p class="eyebrow">YAGA CIRCUITS</p><h1>${title}</h1>${intro ? `<p>${intro}</p>` : ""}</section>`;
-const discordLink = `<a href="${DISCORD_URL}" target="_blank" rel="noopener noreferrer">Join the Yaga Circuits Discord</a>`;
-const supportPage = () => `${pageHeading("Support", "For product questions, setup help, and customer support.")}<section class="section text-page contact-page"><p>Contact the Yaga Circuits team through ${discordLink}.</p><a class="button button-primary" href="${DISCORD_URL}" target="_blank" rel="noopener noreferrer">Get support on Discord</a></section>`;
-const shippingPage = () => `${pageHeading("Shipping &amp; returns")}<section class="section text-page"><div class="policy-warning"><strong>Draft information — confirm and replace before accepting orders.</strong> Update shipping, returns, and warranty details with accurate business policies.</div><h2>Shipping</h2><p>Shipping options, delivery estimates, and rates have not been confirmed.</p><h2>Returns and refunds</h2><p>Return and refund terms have not been confirmed. For support, ${discordLink}.</p><h2>Warranty</h2><p>Warranty terms have not been confirmed. Update this page before enabling sales.</p></section>`;
-const checkoutResultPage = (success) => `<section class="empty-state page-empty"><p class="eyebrow">SECURE CHECKOUT</p><h1>${success ? "Checkout returned" : "Checkout cancelled"}</h1><p>${success ? "Payment confirmation is processed securely by the payment provider. This page does not confirm payment." : "No order was confirmed. Your cart is still available."}</p><a class="button button-primary" href="${success ? "#/shop" : "#/cart"}">${success ? "Continue shopping" : "Return to cart"}</a></section>`;
+const discordLink = () => `<a href="${escapeHTML(DISCORD_URL)}" target="_blank" rel="noopener noreferrer">Join the Yaga Circuits Discord</a>`;
+const supportPage = () => `${pageHeading("Support", "For product questions, setup help, and customer support.")}<section class="section text-page contact-page"><p>Contact the Yaga Circuits team through ${discordLink()}.</p><a class="button button-primary" href="${escapeHTML(DISCORD_URL)}" target="_blank" rel="noopener noreferrer">Get support on Discord</a></section>`;
+const shippingPage = () => `${pageHeading("Shipping &amp; returns")}<section class="section text-page"><div class="policy-warning"><strong>Draft information — confirm and replace before accepting orders.</strong> Update shipping, returns, and warranty details with accurate business policies.</div><h2>Shipping</h2><p>Shipping options, delivery estimates, and rates have not been confirmed.</p><h2>Returns and refunds</h2><p>Return and refund terms have not been confirmed. For support, ${discordLink()}.</p><h2>Warranty</h2><p>Warranty terms have not been confirmed. Update this page before enabling sales.</p></section>`;
+const privacyPage = () => `${pageHeading("Privacy")}<section class="section text-page"><div class="policy-warning"><strong>Privacy policy pending review.</strong> Complete and publish an accurate privacy policy before accepting live orders.</div><p>Checkout collects order and shipping information to process purchases. Payment details are collected by Stripe. For questions, ${discordLink()}.</p></section>`;
+const checkoutResultPage = (success) => `<section class="empty-state page-empty"><p class="eyebrow">SECURE CHECKOUT</p><h1>${success ? "Checking your order" : "Checkout cancelled"}</h1><p>${success ? "Payment confirmation is pending." : "No order was confirmed. Your cart is still available."}</p><a class="button button-primary" href="${success ? "#/shop" : "#/cart"}">${success ? "Continue shopping" : "Return to cart"}</a></section>`;
+
+async function showOrderResult(confirmation, credential) {
+  try {
+    const response = await fetch(confirmation ? "/api/order/confirmation" : "/api/order/status", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(confirmation ? { sessionId: credential } : { token: credential })
+    });
+    const result = await response.json();
+    if (!response.ok || !result.confirmed) throw new Error("Payment confirmation is pending. Please check again shortly.");
+    if (confirmation && route().page !== "checkout" || !confirmation && route().page !== "order") return;
+    const order = result.order;
+    if (confirmation && !localStorage.getItem(`confirmed:${credential}`)) {
+      const purchased = new Map(order.items.map(item => [item.product_id, item.quantity]));
+      saveCart(getCart().map(item => ({ ...item, quantity: item.quantity - (purchased.get(item.id) || 0) })).filter(item => item.quantity > 0));
+      localStorage.setItem(`confirmed:${credential}`, "1");
+    }
+    const itemRows = order.items.map(item => `<li>${escapeHTML(item.product_name)} × ${item.quantity} — ${money(item.line_total_cents / 100, "USD")}</li>`).join("");
+    const tracking = order.trackingUrl ? `<p><a href="${escapeHTML(order.trackingUrl)}" target="_blank" rel="noopener noreferrer">Track shipment</a></p>` : "";
+    const link = result.token ? `<p><a href="#/order/${encodeURIComponent(result.token)}">Save your private order-status link</a></p>` : "";
+    app.innerHTML = `<section class="section text-page"><p class="eyebrow">YAGA CIRCUITS</p><h1>${confirmation ? "Payment confirmed" : "Order status"}</h1><p>Order ${escapeHTML(order.orderNumber)}</p><ul>${itemRows}</ul><p>Subtotal: ${money(order.subtotalCents / 100, "USD")}<br>Shipping: ${money(order.shippingCents / 100, "USD")}<br>Tax: ${money(order.taxCents / 100, "USD")}<br><strong>Total: ${money(order.totalCents / 100, "USD")}</strong></p><p>Payment: ${escapeHTML(order.paymentStatus)}<br>Fulfillment: ${escapeHTML(order.fulfillmentStatus)}</p>${order.carrier ? `<p>Carrier: ${escapeHTML(order.carrier)}<br>Tracking: ${escapeHTML(order.trackingNumber)}</p>` : ""}${tracking}${link}<p>Questions? ${discordLink()}.</p></section>`;
+  } catch {
+    if ((confirmation && route().page === "checkout") || (!confirmation && route().page === "order")) app.innerHTML = `<section class="empty-state page-empty"><h1>${confirmation ? "Confirmation pending" : "Order unavailable"}</h1><p>Please try again or ${discordLink()}.</p></section>`;
+  }
+}
 
 const render = () => {
-  if (!app || !products.length) return;
+  if (!app) return;
   const { page, id } = route();
   let content = homePage();
   let title = "Home";
@@ -324,7 +349,9 @@ const render = () => {
     case "support":
     case "contact": content = supportPage(); title = "Support"; break;
     case "shipping": content = shippingPage(); title = "Shipping & Returns"; break;
+    case "privacy": content = privacyPage(); title = "Privacy"; break;
     case "checkout": content = checkoutResultPage(id === "success"); title = "Checkout"; break;
+    case "order": content = checkoutResultPage(true); title = "Order status"; break;
   }
   app.innerHTML = content;
   document.title = `${title} — Yaga Circuits`;
@@ -332,6 +359,8 @@ const render = () => {
   if (headerSearch) headerSearch.value = currentQuery;
   updateCartCount();
   bindPageControls();
+  if (page === "checkout" && id === "success") showOrderResult(true, new URLSearchParams(location.hash.split("?")[1] || "").get("session_id"));
+  if (page === "order" && id) showOrderResult(false, id);
   document.querySelector("#primary-nav")?.classList.remove("nav-open");
   document.querySelector(".menu-toggle")?.setAttribute("aria-expanded", "false");
 };
@@ -463,6 +492,17 @@ document.querySelector("#header-search")?.addEventListener("submit", (event) => 
 
 document.querySelector("#year").textContent = String(new Date().getFullYear());
 window.addEventListener("hashchange", render);
+
+fetch("/api/public-settings", { cache: "no-store" }).then(response => response.ok ? response.json() : null).then(settings => {
+  if (!settings?.supportUrl) return;
+  try {
+    const url = new URL(settings.supportUrl);
+    if (url.protocol !== "https:" || !["discord.gg", "discord.com"].includes(url.hostname) || url.username || url.password) return;
+    DISCORD_URL = url.href;
+    document.querySelectorAll("[data-support-link]").forEach(link => { link.href = DISCORD_URL; });
+    if (products.length) render();
+  } catch { /* Keep the default support link. */ }
+}).catch(() => {});
 
 fetch("/api/products", { cache: "no-store" }).then((response) => {
   if (!response.ok) throw new Error(`Unable to load product data (${response.status})`);
