@@ -23,12 +23,9 @@
       "Custom notification applications"
     ],
     "materialsAndConstruction": [
-      "Wireless microcontroller assembly",
+      "Wireless microcontroller",
       "Custom breadboard-based circuit assembly",
       "Haptic feedback components",
-      "Electronic control circuitry",
-      "Electrical interconnections",
-      "Power management components",
       "Programmable firmware"
     ],
     "softwareRequirements": [
@@ -37,7 +34,7 @@
       "Appropriate wireless connectivity",
       "Compatible firmware"
     ],
-    "supportInformation": "Technical assistance and product setup support are available through the official Yaga Circuits Discord server.",
+    "supportInformation": "Technical assistance and product setup support are available through the Yaga Circuits Discord server.",
     "paymentLink": ""
   }
 ]
