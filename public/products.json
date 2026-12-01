@@ -1,74 +1,21 @@
 [
   {
-    "id": "yc-dev-board",
-    "name": "YC Dev Board",
+    "id": "YP-01",
+    "name": "Yaga Pulse",
     "category": "Development boards",
-    "price": 29.00,
+    "price": 40.00,
     "currency": "USD",
     "availability": "In stock",
-    "stock": 18,
+    "stock": 5,
     "image": "/images/dev-board.svg",
-    "imageAlt": "Illustrated placeholder image of a compact development board",
+    "imageAlt": "Board",
     "images": [
       { "src": "/images/dev-board.svg", "alt": "Illustrated placeholder image of a compact development board" }
     ],
-    "shortDescription": "A flexible foundation for your next embedded project.",
-    "description": "A versatile, compact development board for prototyping connected devices, sensor interfaces, and custom embedded projects. Product details shown here are placeholders pending final specifications.",
+    "shortDescription": "A compact board designed to help on assignments",
+    "description": "The Yaga Pulse is a compact, ESP32-based electronic board designed for wireless communication and programmable vibration feedback.",
     "specifications": [],
     "paymentLink": ""
   },
-  {
-    "id": "yc-sensor-kit",
-    "name": "Sensor Starter Kit",
-    "category": "Sensor modules",
-    "price": 18.50,
-    "currency": "USD",
-    "availability": "In stock",
-    "stock": 12,
-    "image": "/images/sensor-kit.svg",
-    "imageAlt": "Illustrated placeholder image of an electronic sensor module",
-    "images": [
-      { "src": "/images/sensor-kit.svg", "alt": "Illustrated placeholder image of an electronic sensor module" }
-    ],
-    "shortDescription": "A ready-to-explore sensor module for rapid prototyping.",
-    "description": "Start measuring and experimenting with this sensor module placeholder. Final sensor type, compatibility, and performance data should be added before publication.",
-    "specifications": [],
-    "paymentLink": ""
-  },
-  {
-    "id": "yc-wireless-node",
-    "name": "Wireless Node",
-    "category": "Development boards",
-    "price": 34.00,
-    "currency": "USD",
-    "availability": "Low stock",
-    "stock": 3,
-    "image": "/images/wireless-node.svg",
-    "imageAlt": "Illustrated placeholder image of a wireless electronics module",
-    "images": [
-      { "src": "/images/wireless-node.svg", "alt": "Illustrated placeholder image of a wireless electronics module" }
-    ],
-    "shortDescription": "A compact platform for connected device experiments.",
-    "description": "A small wireless node intended for connected-device prototypes and embedded experiments. Radio certification and final technical specifications must be confirmed before sale.",
-    "specifications": [],
-    "paymentLink": ""
-  },
-  {
-    "id": "yc-prototype-cable",
-    "name": "Prototype Cable Set",
-    "category": "Accessories",
-    "price": 9.00,
-    "currency": "USD",
-    "availability": "Out of stock",
-    "stock": 0,
-    "image": "/images/cable-set.svg",
-    "imageAlt": "Illustrated placeholder image of a set of electronic prototyping cables",
-    "images": [
-      { "src": "/images/cable-set.svg", "alt": "Illustrated placeholder image of a set of electronic prototyping cables" }
-    ],
-    "shortDescription": "A tidy set of leads for bench and breadboard work.",
-    "description": "A placeholder cable set for breadboard and bench projects. Set contents and cable lengths are examples and should be updated to match the actual product.",
-    "specifications": [],
-    "paymentLink": ""
-  }
 ]
+  
