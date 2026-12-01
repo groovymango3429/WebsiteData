@@ -1,5 +1,9 @@
 # Yaga Circuits
 
+> **Implementation status:** The backend in `src/worker.js` implements D1-backed products, Stripe Checkout, webhooks, and an Access-protected administrator interface. Much of the older static-only guidance below predates that backend and is not a complete deployment guide. Do not enable checkout until an isolated sandbox, webhook reconciliation, and end-to-end payment testing are complete.
+
+The Worker reads `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` as secrets. Administration reads `ACCESS_TEAM_DOMAIN` (team name or full `https://...cloudflareaccess.com` domain), `ACCESS_AUD` (application audience), `PUBLIC_HOSTNAME` (hostname only), and `ADMIN_EMAILS` (comma-separated email addresses). Product Stripe price IDs are stored in D1. Shipping is created as inline Stripe shipping rate data from the D1 `shippingRateCents` setting; this implementation does not read a shipping-rate ID. The checkout setting defaults to disabled. The Worker has a scheduled reservation handler, but this configuration does not define a cron trigger; the handler must be reconciled with Stripe before scheduling it to avoid releasing a paid session's inventory.
+
 A lightweight, responsive storefront built with HTML, CSS, vanilla JavaScript, and a centralized JSON product catalog. Cloudflare Workers Static Assets serves the files in `public/`; this site does not collect card details or simulate payments.
 
 ## Run locally

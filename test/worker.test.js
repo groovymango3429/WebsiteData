@@ -33,6 +33,29 @@ test("administration fails closed when Access authentication is not configured",
   }
 });
 
+test("Access accepts a full team domain and verifies the signed token", async () => {
+  const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+  const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  jwk.kid = "test-key";
+  const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const header = encode({ alg: "RS256", kid: jwk.kid });
+  const payload = encode({ iss: "https://silent-leaf-d968.cloudflareaccess.com", aud: ["test-audience"], exp: Math.floor(Date.now() / 1000) + 60, email: "admin@example.com" });
+  const input = `${header}.${payload}`;
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(input));
+  const originalFetch = globalThis.fetch;
+  let certUrl;
+  globalThis.fetch = async url => { certUrl = String(url); return Response.json({ keys: [jwk] }); };
+  try {
+    const response = await worker.fetch(request("/admin", { headers: { "cf-access-jwt-assertion": `${input}.${Buffer.from(signature).toString("base64url")}` } }), {
+      ACCESS_TEAM_DOMAIN: "https://silent-leaf-d968.cloudflareaccess.com/", ACCESS_AUD: "test-audience",
+      PUBLIC_HOSTNAME: "yagacircuits.com", ADMIN_EMAILS: "admin@example.com"
+    });
+    assert.equal(response.status, 200);
+    assert.equal(certUrl, "https://silent-leaf-d968.cloudflareaccess.com/cdn-cgi/access/certs");
+    assert.match(await response.text(), /Administration/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("public assets continue to use the ASSETS binding", async () => {
   const env = { ASSETS: { fetch: async req => new Response(new URL(req.url).pathname) } };
   const response = await worker.fetch(request("/"), env);

@@ -340,12 +340,12 @@ async function fetchAccessKeys(team) {
 }
 
 async function verifyAccess(request, env) {
-  const team = String(env.ACCESS_TEAM_DOMAIN || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const team = String(env.ACCESS_TEAM_DOMAIN || "").trim().toLowerCase().replace(/^https:\/\//, "").replace(/\/$/, "").replace(/\.cloudflareaccess\.com$/, "");
   const audience = env.ACCESS_AUD;
   const expectedHost = String(env.PUBLIC_HOSTNAME || "").toLowerCase();
   const host = new URL(request.url).hostname.toLowerCase();
   const allowlist = String(env.ADMIN_EMAILS || "").split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
-  if (!team || !audience || !expectedHost || !allowlist.length) return { response: error("Administrative authentication is not configured.", 503) };
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(team) || !audience || !expectedHost || !allowlist.length) return { response: error("Administrative authentication is not configured.", 503) };
   if (host !== expectedHost) return { response: error("Administrative access is forbidden on this hostname.", 403) };
   const token = request.headers.get("cf-access-jwt-assertion");
   if (!token) return { response: error("Cloudflare Access authentication is required.", 401) };
