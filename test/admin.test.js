@@ -112,6 +112,13 @@ test("protected product editing updates storefront and preserves omitted images"
     assert.ok(!diagnostics.includes("sk_test_should_never_appear"));
     assert.equal(JSON.parse(diagnostics).checks.stripeSecret, true);
     assert.deepEqual(JSON.parse(diagnostics).reservationWarnings, { missingSessionOrders: 1, pastExpiryOrders: 1 });
+    const launch = JSON.parse(diagnostics);
+    assert.ok(launch.blockers.some(item => item.includes("live secret key")));
+    assert.ok(launch.blockers.some(item => item.includes("order-link secret")));
+    assert.ok(launch.blockers.some(item => item.includes("outstanding reservations")));
+    assert.equal(launch.livePaymentsEnabled, false);
+    assert.equal(launch.emailRetriesEnabled, false);
+    assert.ok(launch.manualChecks.some(item => item.includes("webhook")));
     const held = (await (await call("/api/admin/reservations")).json()).reservations;
     assert.equal(held[0].order_number, "YC-ORPHAN");
     assert.equal(held[0].has_session, 0);
