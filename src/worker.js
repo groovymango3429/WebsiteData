@@ -607,11 +607,32 @@ async function adminApi(request, env, path, identity) {
   if (path === "/identity" && method === "GET") return json({ email: identity.email }, 200, noCache);
   if (path === "/diagnostics" && method === "GET") {
     const missingPrices = await env.DB.prepare("SELECT COUNT(*) AS count FROM products WHERE published=1 AND archived=0 AND (stripe_price_id IS NULL OR stripe_price_id='')").first();
+    const catalog = await env.DB.prepare(`SELECT COUNT(*) AS products,
+      SUM(CASE WHEN i.product_id IS NULL OR i.on_hand_quantity-i.reserved_quantity<=0 THEN 1 ELSE 0 END) unavailable
+      FROM products p LEFT JOIN inventory i ON i.product_id=p.id WHERE p.published=1 AND p.archived=0`).first();
     const reservations = await env.DB.prepare(`SELECT COUNT(DISTINCT CASE WHEN o.stripe_session_id IS NULL THEN o.id END) missing_session,
       COUNT(DISTINCT CASE WHEN r.expires_at<=? THEN o.id END) past_expiry
       FROM orders o JOIN inventory_reservations r ON r.order_id=o.id
       WHERE o.payment_status='pending' AND r.status='reserved'`).bind(new Date().toISOString()).first();
-    return json({ checks: {
+    const checkoutEnabled = Boolean(await setting(env, "checkoutEnabled", false));
+    const sender = await setting(env, "emailSenderAddress", "");
+    const customerEmail = Boolean(await setting(env, "customerEmailsEnabled", false));
+    const blockers = [];
+    if (!env.STRIPE_SECRET_KEY || !env.STRIPE_SECRET_KEY.startsWith("sk_live_")) blockers.push("Verify a production Stripe live secret key is configured.");
+    if (!env.STRIPE_WEBHOOK_SECRET) blockers.push("Configure the production Stripe webhook signing secret.");
+    if (!catalog.products) blockers.push("Publish at least one product.");
+    if (missingPrices.count) blockers.push("Add a Stripe price ID to every published product.");
+    if (catalog.unavailable) blockers.push("Review published products with no available inventory.");
+    if (!env.ORDER_LINK_SECRET || env.ORDER_LINK_SECRET.length < 32) blockers.push("Configure a strong, independent order-link secret of at least 32 characters.");
+    if (!customerEmail || !env.RESEND_API_KEY || sender !== "orders@mail.yagacircuits.com") blockers.push("Configure and verify customer email and the production sender.");
+    if (env.PUBLIC_HOSTNAME !== "yagacircuits.com" || env.DEPLOYMENT_ENV !== "production") blockers.push("Verify the production environment and public hostname.");
+    if (reservations.missing_session || reservations.past_expiry) blockers.push("Investigate outstanding reservations before launch.");
+    return json({ blockers, manualChecks: [
+      "Verify Stripe merchant approval, live credentials, prices and webhook event delivery.",
+      "Verify email delivery, Access policies, order privacy and deployed release.",
+      "Review inventory reconciliation and notification retry schedules.",
+      "Review product disclosures, policies and applicable tax registration and settings."
+    ], livePaymentsEnabled: env.ENABLE_LIVE_PAYMENTS === "true", emailRetriesEnabled: env.ENABLE_EMAIL_RETRIES === "true", checks: {
       database: true, assets: Boolean(env.ASSETS), imageStorage: Boolean(env.PRODUCT_IMAGES),
       stripeSecret: Boolean(env.STRIPE_SECRET_KEY), stripeWebhookSecret: Boolean(env.STRIPE_WEBHOOK_SECRET),
       resendApiKey: Boolean(env.RESEND_API_KEY), orderLinkSecret: Boolean(env.ORDER_LINK_SECRET),
@@ -620,7 +641,7 @@ async function adminApi(request, env, path, identity) {
       accessTeamDomain: Boolean(env.ACCESS_TEAM_DOMAIN), accessAudience: Boolean(env.ACCESS_AUD),
       publicHostname: Boolean(env.PUBLIC_HOSTNAME), adminEmails: Boolean(env.ADMIN_EMAILS),
       publishedProductsHavePriceIds: missingPrices.count === 0,
-      checkoutEnabled: Boolean(await setting(env, "checkoutEnabled", false))
+      checkoutEnabled
     }, reservationWarnings: { missingSessionOrders: reservations.missing_session, pastExpiryOrders: reservations.past_expiry } }, 200, noCache);
   }
   if (path === "/audit" && method === "GET") {
